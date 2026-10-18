@@ -1,0 +1,36 @@
+#!/bin/bash
+# smplos-lock-clock SLOT COUNT PERIOD
+#
+# One slot of the lock-screen clock that wanders around the screen so no pixel
+# stays lit for hours (burn-in protection). hyprlock.conf has COUNT labels at
+# different positions and each runs this with its own SLOT. The clock sits in
+# slot (now / PERIOD) % COUNT: that slot prints the time and the date, every
+# other slot prints a no-break space.
+#
+# Hidden slots print U+00A0 rather than nothing: hyprlock keeps showing the
+# previous text for an empty label and trims plain whitespace down to nothing.
+# The date line is 18 pt, as the standalone date label used to be.
+
+usage() { echo "usage: smplos-lock-clock SLOT COUNT PERIOD" >&2; exit 2; }
+
+[[ $# == 3 && $1 =~ ^[0-9]{1,9}$ && $2 =~ ^[0-9]{1,9}$ && $3 =~ ^[0-9]{1,9}$ ]] || usage
+slot=$((10#$1)) count=$((10#$2)) period=$((10#$3))
+(( slot < count && period >= 1 )) || usage
+
+# One call, so the slot and the text always come from the same second.
+out=$(date '+%s|%H:%M|%A, %B %d') || exit 1
+now=${out%%|*}
+rest=${out#*|}
+clock=${rest%%|*}
+day=${rest#*|}
+
+if (( now / period % count != slot )); then
+    printf '\302\240'
+    exit 0
+fi
+
+# The text is Pango markup.
+day=${day//&/'&amp;'}
+day=${day//</'&lt;'}
+day=${day//>/'&gt;'}
+printf '%s\n<span size="18432">%s</span>' "$clock" "$day"
