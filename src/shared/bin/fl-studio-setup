@@ -1,24 +1,66 @@
 #!/usr/bin/env bash
-# fl-studio-setup - Download and install FL Studio via Wine
-# Usage: fl-studio-setup {install|uninstall|check}
+# fl-studio-setup - install FL Studio for smplOS
+#
+# Compatibility lives elsewhere on purpose: src/shared/appcompat/fl-studio.profile
+# says which builds this Wine can run and which shims each build needs, and
+# smplos-appcompat applies them. This script only downloads, installs, removes.
+#
+# Commands:
+#   install    download the recommended (or FL_STUDIO_VERSION) build and install
+#   status     what is installed, whether it can run, which shims are in place
+#   repair     re-apply missing shims (also after installing FL Studio by hand)
+#   launch     start FL Studio through the version gate
+#   check      exit 0 when installed (used by the app launcher)
+#   uninstall  remove the prefix and the menu entry
+#
+# Environment:
+#   FL_STUDIO_VERSION=26.1.7.5654  install a specific build instead
+#   FL_STUDIO_FORCE=1              go ahead even when this Wine cannot run it
+#   FL_STUDIO_FORCE_RUNTIME=1      reinstall the prefix packages during repair
+#   SMPLOS_WINEPREFIXES=/path      where Wine prefixes live
 set -euo pipefail
 
-WINEPREFIX="${HOME}/.local/share/wineprefixes/flstudio"
-DOWNLOAD_URL="https://support.image-line.com/redirect/flstudio_win_installer"
-CACHE_DIR="${HOME}/.cache/smplos/fl-studio"
-INSTALLER="${CACHE_DIR}/flstudio_installer.exe"
-DESKTOP_FILE="${HOME}/.local/share/applications/fl-studio.desktop"
-LOGFILE="/tmp/fl-studio-setup.log"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+SELF_DIR="$(dirname "$SELF")"
+APP_ID="fl-studio"
+
+APPCOMPAT="${SMPLOS_APPCOMPAT:-$SELF_DIR/smplos-appcompat}"
+[[ -x "$APPCOMPAT" ]] || APPCOMPAT="$(command -v smplos-appcompat || true)"
+[[ -n "$APPCOMPAT" && -x "$APPCOMPAT" ]] \
+    || { echo "ERROR: smplos-appcompat not found (expected next to this script or in PATH)" >&2; exit 1; }
 
 log() { echo "[fl-studio-setup] $*"; }
-die() { log "ERROR: $*" >&2; exit 1; }
+die() { log "ERROR: $*"; exit 1; }
 
-# Wine needs access to the display -- sudo strips DISPLAY/XAUTHORITY/XDG_RUNTIME_DIR
-[[ $EUID -eq 0 ]] && die "Do not run as root/sudo. Run as your normal user: fl-studio-setup install"
+# One `smplos-appcompat info` per run: detection reads the executable, so cache it.
+APP_INFO=""
+refresh_info() { APP_INFO="$("$APPCOMPAT" info "$APP_ID" 2>/dev/null || true)"; }
+info_field() { printf '%s\n' "$APP_INFO" | sed -n "s/^$1=//p"; }
 
-# Tee all output (stdout + stderr) to log file
-exec > >(tee -a "$LOGFILE") 2>&1
-echo "=== fl-studio-setup started: $(date) ===" >> "$LOGFILE"
+# FL_STUDIO_FORCE=1 also lets the shims through on a build this Wine rejects.
+appcompat() {
+    if [[ "${FL_STUDIO_FORCE:-0}" == "1" ]]; then
+        SMPLOS_APPCOMPAT_FORCE=1 SMPLOS_APPCOMPAT_NO_DIALOG=1 "$APPCOMPAT" "$@"
+    else
+        "$APPCOMPAT" "$@"
+    fi
+}
+
+refresh_info
+# The profile owns the prefix path and the recommended build.
+WINEPREFIX="$(info_field prefix)"
+[[ -n "$WINEPREFIX" ]] \
+    || WINEPREFIX="${SMPLOS_WINEPREFIXES:-$HOME/.local/share/wineprefixes}/flstudio"
+FL_STUDIO_VERSION="${FL_STUDIO_VERSION:-$(info_field recommended)}"
+[[ -n "$FL_STUDIO_VERSION" ]] \
+    || die "no version requested and the profile has no recommended build"
+
+FL_STUDIO_LATEST_URL="https://support.image-line.com/redirect/flstudio_win_installer"
+DOWNLOAD_URL="https://install.image-line.com/flstudio/flstudio_win64_${FL_STUDIO_VERSION}.exe"
+CACHE_DIR="${HOME}/.cache/smplos/fl-studio"
+INSTALLER="${CACHE_DIR}/flstudio_win64_${FL_STUDIO_VERSION}.exe"
+DESKTOP_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/applications/${APP_ID}.desktop"
+LOGFILE="/tmp/fl-studio-setup.log"
 
 ensure_deps() {
     local missing=()
@@ -46,18 +88,43 @@ ensure_deps() {
     log "Dependencies ready"
 }
 
+require_closed() {
+    [[ "$(info_field running)" == "1" ]] \
+        || return 0
+    die "close FL Studio first - it overwrites its own settings on exit"
+}
+
 download_installer() {
     mkdir -p "$CACHE_DIR"
 
     if [[ -f "$INSTALLER" ]]; then
-        log "Using cached installer"
+        log "Using cached installer ($(basename "$INSTALLER"))"
         return 0
     fi
 
-    log "Downloading FL Studio installer (~1 GB)..."
-    curl -L --fail --progress-bar -o "${INSTALLER}.part" "$DOWNLOAD_URL" \
-        || die "Download failed. Check your internet connection."
-    mv "${INSTALLER}.part" "$INSTALLER"
+    log "Downloading FL Studio ${FL_STUDIO_VERSION} (~1 GB)..."
+    if ! curl -L --fail --progress-bar -o "${INSTALLER}.part" "$DOWNLOAD_URL"; then
+        log "WARNING: pinned build ${FL_STUDIO_VERSION} is not available."
+        rm -f "${INSTALLER}.part"
+        # Image-Line's "latest" is whatever shipped today; do not quietly pull a
+        # build this Wine cannot start.
+        if ! "$APPCOMPAT" check "$APP_ID" newest; then
+            if [[ "${FL_STUDIO_FORCE:-0}" != "1" ]]; then
+                log "ERROR: not installing it (set FL_STUDIO_FORCE=1 to override)"
+                exit 1
+            fi
+            log "WARNING: installing a build this Wine cannot start (FL_STUDIO_FORCE=1)"
+        fi
+        log "Falling back to the latest installer from Image-Line..."
+        INSTALLER="${CACHE_DIR}/flstudio_installer_latest.exe"
+        if [[ ! -f "$INSTALLER" ]]; then
+            curl -L --fail --progress-bar -o "${INSTALLER}.part" "$FL_STUDIO_LATEST_URL" \
+                || die "Download failed. Check your internet connection."
+            mv "${INSTALLER}.part" "$INSTALLER"
+        fi
+    else
+        mv "${INSTALLER}.part" "$INSTALLER"
+    fi
     log "Download complete"
 }
 
@@ -72,7 +139,6 @@ setup_prefix() {
         log "Creating Wine prefix at ${WINEPREFIX}..."
         mkdir -p "$WINEPREFIX"
         wineboot --init 2>&1 || die "wineboot --init failed"
-        # Wait for wineserver to finish
         wineserver --wait 2>/dev/null || true
         log "Wine prefix ready"
     else
@@ -80,34 +146,26 @@ setup_prefix() {
     fi
 }
 
-create_desktop_entry() {
-    local fl_exe
-    fl_exe=$(find "${WINEPREFIX}/drive_c/Program Files/Image-Line/" \
-        -name "FL64.exe" -type f 2>/dev/null | head -1)
+# Refuse (or warn about) a build this Wine release cannot start.
+require_runnable_version() {
+    local version="$1"
+    "$APPCOMPAT" check "$APP_ID" "$version" && return 0
 
-    if [[ -z "$fl_exe" ]]; then
-        fl_exe=$(find "${WINEPREFIX}/drive_c/Program Files/Image-Line/" \
-            -name "FL.exe" -type f 2>/dev/null | head -1)
+    if [[ "${FL_STUDIO_FORCE:-0}" == "1" ]]; then
+        log "WARNING: continuing anyway because FL_STUDIO_FORCE=1"
+        return 0
     fi
-
-    [[ -n "$fl_exe" ]] || die "Could not find FL Studio executable after install"
-
-    mkdir -p "$(dirname "$DESKTOP_FILE")"
-    cat > "$DESKTOP_FILE" << EOF
-[Desktop Entry]
-Name=FL Studio
-Comment=Digital Audio Workstation (via Wine)
-Exec=env WINEPREFIX=${WINEPREFIX} WINE_DISABLE_WAYLAND=1 wine "${fl_exe}"
-Type=Application
-Categories=Audio;Music;AudioVideo;
-Terminal=false
-StartupWMClass=fl64.exe
-EOF
-    log "Desktop entry created"
+    log "Nothing was changed. Set FL_STUDIO_FORCE=1 to install anyway (it will not start)."
+    exit 1
 }
 
 do_install() {
     ensure_deps
+    refresh_info
+    require_closed
+    # Cheap check before pulling ~1 GB: can this Wine run that build?
+    require_runnable_version "$FL_STUDIO_VERSION"
+
     download_installer
     setup_prefix
 
@@ -115,24 +173,57 @@ do_install() {
     export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
     export WINE_DISABLE_WAYLAND=1
     log "Running FL Studio installer (unattended)..."
-    # Wine often returns non-zero even on success; don't die on exit code
-    wine "$INSTALLER" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- 2>&1 || true
+    # The Image-Line installer is NSIS: /S is the silent flag. The Inno-style
+    # switches are harmless no-ops in case Image-Line switches installers again.
+    # Wine often returns non-zero even on success; don't die on exit code.
+    wine "$INSTALLER" /S /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- 2>&1 || true
     wineserver --wait 2>/dev/null || true
 
-    # Verify installation by checking for the executable
-    local fl_exe
-    fl_exe=$(find "${WINEPREFIX}/drive_c/Program Files/Image-Line/" \
-        \( -name "FL64.exe" -o -name "FL.exe" \) -type f 2>/dev/null | head -1)
+    refresh_info
+    local installed_version installed_status
+    installed_version="$(info_field version)"
+    installed_status="$(info_field status)"
 
-    if [[ -z "$fl_exe" ]]; then
+    if [[ -z "$(info_field exe)" ]]; then
         log "Contents of Image-Line dir (if any):"
         find "${WINEPREFIX}/drive_c/Program Files/Image-Line/" 2>/dev/null || log "(directory not found)"
-        die "FL Studio installer ran but FL64.exe was not found. Installation may have failed."
+        die "FL Studio installer ran but no FL Studio executable was found."
     fi
 
-    create_desktop_entry
+    # A silent installer keeps an existing install rather than replacing it, so
+    # the installed build is what matters, not the one that was requested.
+    log "Installed build: ${installed_version}"
+    if [[ "$installed_status" != "ok" ]]; then
+        log "ERROR: that build cannot run with the installed Wine:"
+        "$APPCOMPAT" status "$APP_ID" 2>&1 | sed 's/^/  /' || true
+        log "Files are left in place; the menu entry warns before starting."
+        # Still write the gated entry so the icon cannot start it silently.
+        SMPLOS_APPCOMPAT_FORCE=1 "$APPCOMPAT" apply "$APP_ID" >/dev/null 2>&1 || true
+        log "For a build that runs: FL_STUDIO_VERSION=$(info_field recommended) $(basename "$SELF") install"
+        exit 1
+    fi
+
+    appcompat apply "$APP_ID" || die "could not apply compatibility shims"
     log "FL Studio installed successfully!"
     log "Launch from your app menu or run: fl-studio-setup launch"
+}
+
+do_status() {
+    exec "$APPCOMPAT" status "$APP_ID"
+}
+
+do_repair() {
+    refresh_info
+    [[ "$(info_field status)" != "not-installed" ]] \
+        || die "no FL Studio installation found in ${WINEPREFIX}"
+
+    log "Repairing FL Studio $(info_field version)"
+    if [[ "${FL_STUDIO_FORCE_RUNTIME:-0}" == "1" ]]; then
+        appcompat apply "$APP_ID" --force || die "repair failed"
+    else
+        appcompat apply "$APP_ID" || die "repair failed"
+    fi
+    "$APPCOMPAT" status "$APP_ID" || true
 }
 
 do_uninstall() {
@@ -140,6 +231,7 @@ do_uninstall() {
 
     if [[ -d "$WINEPREFIX" ]]; then
         log "Removing Wine prefix at ${WINEPREFIX}..."
+        WINEPREFIX="$WINEPREFIX" wineserver -k 2>/dev/null || true
         rm -rf "$WINEPREFIX"
     fi
 
@@ -147,20 +239,20 @@ do_uninstall() {
 }
 
 do_check() {
-    # Exit 0 if installed, 1 if not
-    [[ -f "$DESKTOP_FILE" ]] && exit 0 || exit 1
+    refresh_info
+    [[ "$(info_field status)" != "not-installed" ]]
 }
 
 do_launch() {
-    [[ -f "$DESKTOP_FILE" ]] || die "FL Studio is not installed"
-    gtk-launch "$(basename "$DESKTOP_FILE" .desktop)" 2>/dev/null \
-        || die "Failed to launch FL Studio"
+    exec "$APPCOMPAT" launch "$APP_ID"
 }
 
 case "${1:-}" in
     install)   do_install ;;
+    status)    do_status ;;
+    repair)    do_repair ;;
     uninstall) do_uninstall ;;
     check)     do_check ;;
     launch)    do_launch ;;
-    *)         echo "Usage: $(basename "$0") {install|uninstall|check|launch}" ;;
+    *)         echo "Usage: $(basename "$0") {install|status|repair|uninstall|check|launch}" ;;
 esac
