@@ -1,0 +1,525 @@
+#!/usr/bin/env bash
+# smplos-appcompat - compatibility layer for Windows apps running under Wine
+#
+# Modeled on Windows AppCompat: an app inventory (what is installed, which
+# version), a compatibility database (per-app, per-version requirements) and
+# shims (the fixes applied for it). Everything app-specific is data in
+# src/shared/appcompat/*.profile (installed to /usr/local/share/smplos/appcompat).
+#
+# Usage: smplos-appcompat {list|status [app]|info <app>|apply <app>|launch <app>|check <app> [version]}
+#
+#   list               every known app and whether it is installed
+#   status [app]       detected version, Wine version, verdict, which shims are in place
+#   info <app>         key=value description for scripts (prefix, version, shims, ...)
+#   apply <app>        apply the shims that are still missing (idempotent)
+#   launch <app>       start it; warns first when this Wine cannot run that build
+#   check <app> [ver]  exit 0 if the build (default: installed, or "newest") can run
+#
+# A profile declares:
+#   APP_ID, APP_NAME, APP_VENDOR, APP_PREFIX_NAME, APP_SEARCH_ROOTS, APP_EXES,
+#   APP_WINE_MIN, APP_WINE_RULES (version|wine|why), APP_SHIMS, APP_RECOMMENDED,
+#   and optionally APP_WM_CLASS, APP_CATEGORIES, APP_COMMENT, APP_MENU_PATTERN.
+#
+# Shims are functions named shim_<name> (dashes become underscores). They take
+# the prefix and the detected app version. A profile may define its own shims
+# for its app; shim_<name>_applied is optional and returns 0 when already done.
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+SELF_DIR="$(dirname "$SELF")"
+
+# Desktop entries point here, so they start working again after an update.
+LAUNCHER="${SMPLOS_APPCOMPAT_LAUNCHER:-$SELF}"
+
+PROFILE_DIRS=()
+for dir in "${SMPLOS_APPCOMPAT_DIR:-}" "$SELF_DIR/../appcompat" /usr/local/share/smplos/appcompat; do
+    [[ -n "$dir" && -d "$dir" ]] && PROFILE_DIRS+=("$dir")
+done
+(( ${#PROFILE_DIRS[@]} > 0 )) || PROFILE_DIRS=("$SELF_DIR/../appcompat")
+
+# Wine prefixes live in one place; tests and power users can point elsewhere.
+PREFIX_ROOT="${SMPLOS_WINEPREFIXES:-$HOME/.local/share/wineprefixes}"
+APPLICATIONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+
+log() { printf '[appcompat] %s\n' "$*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+
+# ---------------------------------------------------------------- versions --
+
+version_ge() {  # a b -> true when a >= b
+    local a="$1" b="$2" i x y
+    [[ -z "$a" || -z "$b" ]] && return 1
+    local -a av bv
+    IFS=. read -r -a av <<< "$a"
+    IFS=. read -r -a bv <<< "$b"
+    for i in 0 1 2 3; do
+        x="${av[i]:-0}"; y="${bv[i]:-0}"
+        [[ "$x" =~ ^[0-9]+$ ]] || x=0
+        [[ "$y" =~ ^[0-9]+$ ]] || y=0
+        ((10#$x > 10#$y)) && return 0
+        ((10#$x < 10#$y)) && return 1
+    done
+    return 0
+}
+
+wine_version() {
+    local raw
+    raw="$(wine --version 2>/dev/null)" || return 1
+    raw="${raw#wine-}"     # wine-11.20 -> 11.20
+    raw="${raw%% *}"       # "11.20 (Staging)" -> 11.20
+    raw="${raw%%-*}"       # 11.20-1 -> 11.20
+    [[ -n "$raw" ]] || return 1
+    printf '%s\n' "$raw"
+}
+
+# ---------------------------------------------------------------- profiles --
+
+profile_ids() {
+    local dir file
+    for dir in "${PROFILE_DIRS[@]}"; do
+        for file in "$dir"/*.profile; do
+            [[ -f "$file" ]] || continue
+            basename "$file" .profile
+        done
+    done | sort -u
+}
+
+load_profile() {
+    local id="${1:-}" file="" dir candidate
+    [[ -n "$id" ]] || die "no app given"
+    id="${id%.profile}"
+    for dir in "${PROFILE_DIRS[@]}"; do
+        candidate="$dir/$id.profile"
+        if [[ -f "$candidate" ]]; then file="$candidate"; break; fi
+    done
+    [[ -n "$file" ]] || die "unknown app '${id}' (no profile in ${PROFILE_DIRS[*]})"
+
+    APP_ID="" APP_NAME="" APP_VENDOR="" APP_PREFIX_NAME="" APP_PREFIX=""
+    APP_SEARCH_ROOTS=() APP_EXES=() APP_SHIMS=() APP_WINE_RULES=()
+    APP_WINE_MIN="0" APP_RECOMMENDED="" APP_WM_CLASS="" APP_CATEGORIES="Utility;"
+    APP_COMMENT="" APP_MENU_PATTERN=""
+
+    # Profiles are trusted data shipped with smplOS, not user input.
+    # shellcheck source=/dev/null
+    source "$file"
+
+    [[ -n "${APP_ID:-}" ]] || die "profile $(basename "$file") has no APP_ID"
+    [[ -n "${APP_NAME:-}" ]] || die "profile $(basename "$file") has no APP_NAME"
+    (( ${#APP_EXES[@]} > 0 )) || die "profile $(basename "$file") has no APP_EXES"
+    (( ${#APP_SEARCH_ROOTS[@]} > 0 )) || die "profile $(basename "$file") has no APP_SEARCH_ROOTS"
+    [[ -n "${APP_PREFIX_NAME:-}" ]] || die "profile $(basename "$file") has no APP_PREFIX_NAME"
+
+    APP_PROFILE_FILE="$file"
+    APP_PREFIX="$PREFIX_ROOT/$APP_PREFIX_NAME"
+}
+
+# ----------------------------------------------------------------- AppInfo --
+
+app_exes() {  # prefix -> every installed executable, preferred order
+    local prefix="$1" exe root
+    for exe in "${APP_EXES[@]}"; do
+        for root in "${APP_SEARCH_ROOTS[@]}"; do
+            [[ -d "$prefix/$root" ]] || continue
+            find "$prefix/$root" -maxdepth 2 -name "$exe" -type f 2>/dev/null
+        done
+    done
+}
+
+app_find_exe() {
+    local first
+    first="$(app_exes "${1:-}" | head -1)" || true
+    [[ -n "$first" ]] || return 1
+    printf '%s\n' "$first"
+}
+
+# A build's version as stored in its PE VERSIONINFO ("25.2.5.5319"), read
+# without starting the app or parsing resources.
+app_exe_version() {
+    local exe="$1" version
+    [[ -f "$exe" ]] || return 1
+    version="$(strings -el "$exe" 2>/dev/null \
+        | grep -E '^[0-9]{2}\.[0-9]+\.[0-9]+\.[0-9]+$' \
+        | sort -V | tail -1)"
+    [[ -n "$version" ]] || return 1
+    printf '%s\n' "$version"
+}
+
+app_version() {
+    local exe
+    exe="$(app_find_exe "${1:-}")" || return 1
+    app_exe_version "$exe"
+}
+
+app_running() {  # prefix
+    local name
+    for name in "${APP_EXES[@]}"; do
+        pgrep -f "(^|/|\\\\)${name}( |$)" >/dev/null 2>&1 && return 0
+    done
+    return 1
+}
+
+require_app_closed() {  # prefix
+    if app_running "$1"; then
+        die "close ${APP_NAME} first - it overwrites its own settings on exit"
+    fi
+}
+
+# ---------------------------------------------------------------- verdicts --
+
+# profile_verdict <app-version> <wine-version> -> "ok" or "blocked"
+profile_verdict() {
+    local version="${1:-}" wine="${2:-}" rule rv rw _msg
+    [[ -n "$version" && -n "$wine" ]] || { printf 'blocked\n'; return 0; }
+    version_ge "$wine" "${APP_WINE_MIN:-0}" || { printf 'blocked\n'; return 0; }
+
+    local i
+    for ((i = 0; i < ${#APP_WINE_RULES[@]}; i++)); do
+        IFS='|' read -r rv rw _msg <<< "${APP_WINE_RULES[i]}"
+        [[ -n "$rv" && -n "$rw" ]] || continue
+        if version_ge "$version" "$rv" && ! version_ge "$wine" "$rw"; then
+            printf 'blocked\n'
+            return 0
+        fi
+    done
+    printf 'ok\n'
+}
+
+# profile_reason <app-version> <wine-version> -> why it cannot run (empty if ok)
+profile_reason() {
+    local version="${1:-}" wine="${2:-}" rule rv rw msg
+    local best_v="" best_w="" best_msg="" i
+
+    if [[ -z "$version" ]]; then
+        printf 'No %s installation found.\n' "$APP_NAME"
+        return 0
+    fi
+    if [[ -z "$wine" ]]; then
+        printf 'Wine is not installed, so %s cannot run.\n' "$APP_NAME"
+        return 0
+    fi
+    if ! version_ge "$wine" "${APP_WINE_MIN:-0}"; then
+        printf '%s needs Wine %s or newer.\n' "$APP_NAME" "$APP_WINE_MIN"
+        return 0
+    fi
+
+    # Highest rule whose app version applies decides the message.
+    for ((i = 0; i < ${#APP_WINE_RULES[@]}; i++)); do
+        IFS='|' read -r rv rw msg <<< "${APP_WINE_RULES[i]}"
+        [[ -n "$rv" && -n "$rw" ]] || continue
+        version_ge "$version" "$rv" || continue
+        if [[ -z "$best_v" ]] || version_ge "$rv" "$best_v"; then
+            best_v="$rv" best_w="$rw" best_msg="$msg"
+        fi
+    done
+
+    [[ -n "$best_v" ]] || return 0
+    version_ge "$wine" "$best_w" && return 0
+
+    printf '%s %s cannot start under Wine %s: %s\n' "$APP_NAME" "$version" "$wine" "$best_msg"
+    if [[ -n "${APP_RECOMMENDED:-}" ]]; then
+        printf 'Wine %s or newer is required. Install %s %s instead.\n' \
+            "$best_w" "$APP_NAME" "$APP_RECOMMENDED"
+    else
+        printf 'Wine %s or newer is required.\n' "$best_w"
+    fi
+    return 0
+}
+
+# ------------------------------------------------------------------- shims --
+
+shim_applied() {  # name prefix version
+    local fn="shim_${1//-/_}_applied"
+    declare -F "$fn" >/dev/null 2>&1 || return 1
+    "$fn" "${2:-}" "${3:-}"
+}
+
+shim_apply() {  # name prefix version
+    local fn="shim_${1//-/_}"
+    declare -F "$fn" >/dev/null 2>&1 \
+        || die "${APP_NAME} lists shim '${1}', but no shim_${1//-/_} exists"
+    "$fn" "${2:-}" "${3:-}"
+}
+
+winetricks_install() {  # prefix verb...
+    local prefix="$1"; shift
+    log "installing $* into $(basename "$prefix")"
+    # A live wineserver makes winetricks block on `wineserver -w` forever.
+    WINEPREFIX="$prefix" wineserver -k 2>/dev/null || true
+    WINEPREFIX="$prefix" WINEARCH=win64 WINE_DISABLE_WAYLAND=1 \
+        WINEDLLOVERRIDES="mscoree=d;mshtml=d" \
+        winetricks -q "$@" || die "winetricks $* failed"
+}
+
+shim_corefonts() { winetricks_install "$1" corefonts; }
+shim_corefonts_applied() { [[ -f "$1/drive_c/windows/Fonts/arial.ttf" ]]; }
+
+shim_dxvk() { winetricks_install "$1" dxvk; }
+shim_dxvk_applied() {
+    local dll="$1/drive_c/windows/system32/d3d9.dll"
+    [[ -f "$dll" ]] && (( $(stat -c %s "$dll" 2>/dev/null || echo 0) > 1000000 ))
+}
+
+# Wine's winemenubuilder writes its own menu entries for installed apps. Those
+# start wine directly and skip the version gate, so the gated entry replaces
+# them. Only entries that launch this app (by Exec line) are removed.
+wine_menu_entries() {  # prefix
+    local prefix="$1" base="$APPLICATIONS_DIR/wine" entry
+    [[ -d "$base" && -n "${APP_MENU_PATTERN:-}" ]] || return 0
+    while read -r entry; do
+        [[ -n "$entry" ]] || continue
+        grep -qF "$prefix" "$entry" 2>/dev/null || continue
+        grep -qiE "^Exec=.*(${APP_MENU_PATTERN})" "$entry" 2>/dev/null || continue
+        printf '%s\n' "$entry"
+    done < <(find "$base" -name '*.desktop' -type f 2>/dev/null)
+}
+
+shim_gated_launcher() {  # prefix
+    local prefix="$1" entry="$APPLICATIONS_DIR/${APP_ID}.desktop" duplicate
+    mkdir -p "$APPLICATIONS_DIR"
+
+    while read -r duplicate; do
+        [[ -n "$duplicate" ]] || continue
+        rm -f "$duplicate"
+        log "removed duplicate Wine menu entry: $(basename "$duplicate")"
+    done < <(wine_menu_entries "$prefix")
+
+    {
+        printf '[Desktop Entry]\n'
+        printf 'Type=Application\n'
+        printf 'Name=%s\n' "$APP_NAME"
+        printf 'Comment=%s\n' "${APP_COMMENT:-Windows application (via Wine)}"
+        printf 'Exec=%s launch %s\n' "$LAUNCHER" "$APP_ID"
+        printf 'Categories=%s\n' "${APP_CATEGORIES:-Utility;}"
+        printf 'Terminal=false\n'
+        [[ -n "${APP_WM_CLASS:-}" ]] && printf 'StartupWMClass=%s\n' "$APP_WM_CLASS"
+    } > "$entry"
+
+    command -v update-desktop-database >/dev/null 2>&1 \
+        && update-desktop-database "$APPLICATIONS_DIR" >/dev/null 2>&1 || true
+    log "menu entry written: ${APP_ID}.desktop"
+}
+
+shim_gated_launcher_applied() {  # prefix
+    local entry="$APPLICATIONS_DIR/${APP_ID}.desktop"
+    [[ -f "$entry" ]] || return 1
+    # Pointing at this copy of the engine: whichever copy applied it is the one
+    # the menu starts, so a deployed update rewrites the entry when it runs.
+    grep -qF "Exec=${LAUNCHER} launch ${APP_ID}" "$entry" || return 1
+    [[ -z "$(wine_menu_entries "${1:-}")" ]]
+}
+
+# ---------------------------------------------------------------- commands --
+
+print_app_status() {  # id
+    load_profile "$1"
+    local exe version wine status shim
+    local applied=() missing=()
+
+    exe="$(app_find_exe "$APP_PREFIX" || true)"
+    if [[ -z "$exe" ]]; then
+        printf '%s (%s): not installed\n' "$APP_NAME" "$APP_ID"
+        printf '  prefix: %s\n' "$APP_PREFIX"
+        return 1
+    fi
+
+    version="$(app_version "$APP_PREFIX" || true)"
+    wine="$(wine_version || true)"
+    status="$(profile_verdict "$version" "$wine")"
+
+    printf '%s %s (%s)\n' "$APP_NAME" "${version:-unknown}" "$APP_ID"
+    printf '  prefix: %s\n' "$APP_PREFIX"
+    printf '  wine:   %s\n' "${wine:-not installed}"
+    printf '  status: %s\n' "$status"
+    if [[ "$status" != "ok" ]]; then
+        profile_reason "$version" "$wine"
+    fi
+
+    for shim in "${APP_SHIMS[@]}"; do
+        if shim_applied "$shim" "$APP_PREFIX" "$version"; then
+            applied+=("$shim")
+        else
+            missing+=("$shim")
+        fi
+    done
+    printf '  shims:  %s\n' "${applied[*]:-none}"
+    if (( ${#missing[@]} > 0 )); then
+        printf '  missing: %s\n' "${missing[*]}"
+        printf '  fix:    %s apply %s\n' "$(basename "$SELF")" "$APP_ID"
+    fi
+    return 0
+}
+
+cmd_list() {
+    local id exe version status
+    for id in $(profile_ids); do
+        load_profile "$id"
+        exe="$(app_find_exe "$APP_PREFIX" || true)"
+        if [[ -z "$exe" ]]; then
+            printf '%-14s %s: not installed\n' "$APP_ID" "$APP_NAME"
+            continue
+        fi
+        version="$(app_version "$APP_PREFIX" || true)"
+        status="$(profile_verdict "$version" "$(wine_version || true)")"
+        printf '%-14s %s: %s (%s)\n' "$APP_ID" "$APP_NAME" "${version:-unknown}" "$status"
+    done
+}
+
+cmd_status() {
+    local id rc=0
+    if (( $# > 0 )); then
+        print_app_status "$1" || rc=1
+        return $rc
+    fi
+    for id in $(profile_ids); do
+        print_app_status "$id" || true
+    done
+    return 0
+}
+
+cmd_check() {  # id [version|newest]
+    load_profile "$1"
+    local version="${2:-}" wine status worst="" i rv rw msg
+    wine="$(wine_version || true)"
+
+    # "newest" asks whether this Wine can run any build the profile knows about,
+    # which is what a fallback download would give you.
+    if [[ "$version" == "newest" ]]; then
+        worst="${APP_WINE_MIN:-0}"
+        for ((i = 0; i < ${#APP_WINE_RULES[@]}; i++)); do
+            IFS='|' read -r rv rw msg <<< "${APP_WINE_RULES[i]}"
+            [[ -n "$rw" ]] || continue
+            version_ge "$rw" "$worst" && worst="$rw"
+        done
+        if ! version_ge "$wine" "$worst"; then
+            printf 'The newest %s needs Wine %s or newer (Wine %s is installed).\n' \
+                "$APP_NAME" "$worst" "${wine:-missing}" >&2
+            return 1
+        fi
+        return 0
+    fi
+
+    [[ -n "$version" ]] || version="$(app_version "$APP_PREFIX" || true)"
+    status="$(profile_verdict "$version" "$wine")"
+    [[ "$status" == "ok" ]] && return 0
+    profile_reason "$version" "$wine" >&2
+    return 1
+}
+
+# Shell-friendly description of one app, for scripts (fl-studio-setup) and
+# people: `info <app>` prints key=value lines.
+cmd_info() {  # id
+    load_profile "$1"
+    local exe version wine status shim
+    local missing=()
+
+    exe="$(app_find_exe "$APP_PREFIX" || true)"
+    wine="$(wine_version || true)"
+    version=""
+    [[ -n "$exe" ]] && version="$(app_version "$APP_PREFIX" || true)"
+
+    if [[ -z "$exe" ]]; then
+        status="not-installed"
+    else
+        status="$(profile_verdict "$version" "$wine")"
+        for shim in "${APP_SHIMS[@]}"; do
+            shim_applied "$shim" "$APP_PREFIX" "$version" || missing+=("$shim")
+        done
+    fi
+
+    printf 'id=%s\n' "$APP_ID"
+    printf 'name=%s\n' "$APP_NAME"
+    printf 'prefix=%s\n' "$APP_PREFIX"
+    printf 'exe=%s\n' "$exe"
+    printf 'version=%s\n' "$version"
+    printf 'wine=%s\n' "$wine"
+    printf 'status=%s\n' "$status"
+    printf 'recommended=%s\n' "${APP_RECOMMENDED:-}"
+    printf 'shims=%s\n' "${APP_SHIMS[*]:-}"
+    printf 'missing=%s\n' "${missing[*]:-}"
+    printf 'running=%s\n' "$([[ -n "$exe" ]] && app_running "$APP_PREFIX" && echo 1 || echo 0)"
+}
+
+cmd_apply() {  # id [--force]
+    load_profile "$1"; shift || true
+    local force=0 arg shim version wine status
+    for arg in "$@"; do
+        [[ "$arg" == "--force" ]] && force=1
+    done
+
+    version="$(app_version "$APP_PREFIX" || true)"
+    [[ -n "$version" ]] || die "${APP_NAME} is not installed in ${APP_PREFIX}"
+    wine="$(wine_version || true)"
+    status="$(profile_verdict "$version" "$wine")"
+    if [[ "$status" != "ok" && "${SMPLOS_APPCOMPAT_FORCE:-0}" != "1" ]]; then
+        profile_reason "$version" "$wine" | while read -r line; do log "$line"; done
+        log "nothing was changed (SMPLOS_APPCOMPAT_FORCE=1 overrides)"
+        exit 1
+    fi
+
+    local missing=()
+    for shim in "${APP_SHIMS[@]}"; do
+        if (( force == 1 )) || ! shim_applied "$shim" "$APP_PREFIX" "$version"; then
+            missing+=("$shim")
+        fi
+    done
+
+    if (( ${#missing[@]} == 0 )); then
+        log "${APP_NAME} ${version}: all shims already applied"
+        return 0
+    fi
+
+    # Editing the prefix needs the app closed; a menu entry alone does not.
+    local needs_prefix=0
+    for shim in "${missing[@]}"; do
+        [[ "$shim" == "gated-launcher" ]] || needs_prefix=1
+    done
+    (( needs_prefix == 1 )) && require_app_closed "$APP_PREFIX"
+
+    log "${APP_NAME} ${version}: applying ${missing[*]}"
+    for shim in "${missing[@]}"; do
+        shim_apply "$shim" "$APP_PREFIX" "$version"
+    done
+    log "done"
+}
+
+cmd_launch() {  # id
+    load_profile "$1"
+    local exe version wine status reason
+    exe="$(app_find_exe "$APP_PREFIX" || true)"
+    [[ -n "$exe" ]] || die "${APP_NAME} is not installed in ${APP_PREFIX}"
+
+    version="$(app_version "$APP_PREFIX" || true)"
+    wine="$(wine_version || true)"
+    status="$(profile_verdict "$version" "$wine")"
+
+    if [[ "$status" != "ok" ]]; then
+        reason="$(profile_reason "$version" "$wine")"
+        printf '%s\n' "$reason" | while read -r line; do log "WARNING: $line"; done
+        if command -v zenity >/dev/null 2>&1 \
+            && [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] \
+            && [[ "${SMPLOS_APPCOMPAT_NO_DIALOG:-0}" != "1" ]]; then
+            # shellcheck disable=SC2086
+            zenity --question --title="${APP_NAME} ${version}" --width=460 \
+                --ok-label="Start anyway" --cancel-label="Cancel" \
+                --text="${reason}
+
+Start it anyway?" 2>/dev/null || exit 1
+        fi
+    fi
+
+    export WINEPREFIX="$APP_PREFIX" WINEARCH=win64 WINE_DISABLE_WAYLAND=1
+    export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
+    exec wine "$exe"
+}
+
+case "${1:-}" in
+    list)    cmd_list ;;
+    status)  shift; cmd_status "$@" ;;
+    info)    shift; (( $# > 0 )) || die "usage: $(basename "$0") info <app>"; cmd_info "$@" ;;
+    apply)   shift; (( $# > 0 )) || die "usage: $(basename "$0") apply <app> [--force]"; cmd_apply "$@" ;;
+    launch)  shift; (( $# > 0 )) || die "usage: $(basename "$0") launch <app>"; cmd_launch "$@" ;;
+    check)   shift; (( $# > 0 )) || die "usage: $(basename "$0") check <app> [version]"; cmd_check "$@" ;;
+    *)
+        echo "Usage: $(basename "$0") {list|status [app]|info <app>|apply <app> [--force]|launch <app>|check <app> [version]}"
+        ;;
+esac

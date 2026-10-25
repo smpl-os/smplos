@@ -1243,6 +1243,15 @@ VOXCFG
         chmod 644 "$airootfs/usr/local/lib/smplos/"*.sh 2>/dev/null || true
         chmod 644 "$airootfs/root/smplos/lib/"*.sh 2>/dev/null || true
     fi
+
+    # Copy AppCompat profiles (the compatibility database for Windows apps)
+    if [[ -d "$SRC_DIR/shared/appcompat" ]]; then
+        log_info "Copying appcompat profiles"
+        mkdir -p "$airootfs/usr/local/share/smplos/appcompat" "$airootfs/root/smplos/appcompat"
+        cp "$SRC_DIR/shared/appcompat/"*.profile "$airootfs/usr/local/share/smplos/appcompat/" 2>/dev/null || true
+        cp "$SRC_DIR/shared/appcompat/"*.profile "$airootfs/root/smplos/appcompat/" 2>/dev/null || true
+        chmod 644 "$airootfs/usr/local/share/smplos/appcompat/"*.profile 2>/dev/null || true
+    fi
     
     # Deploy shared web app .desktop files and icons (available in all editions)
     if [[ -d "$SRC_DIR/shared/applications" ]]; then

@@ -166,9 +166,10 @@ window-rule {
     default-window-height { fixed 600; }
 }
 
-// ── FL Studio blank XWayland surface (suppressed in Hyprland with opacity 0) ─
-// Niri can't make it invisible without closing; mark as floating + tiny to
-// minimise nuisance.
+// ── FL Studio blank XWayland surface (hidden in Hyprland: opacity 0 + no_focus)
+// FL maps an untitled 800x800 window that is not part of its UI. Niri can't
+// make a window invisible without closing it, so it is floated and shrunk to
+// 1x1 instead: out of the way, out of the layout.
 window-rule {
     match app-id="(?i)^fl64\\.exe$" title="^$"
     open-floating true

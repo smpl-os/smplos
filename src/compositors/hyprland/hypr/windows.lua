@@ -101,12 +101,6 @@ hl.window_rule({ match = { fullscreen = 1 },        tag = "+compositor-opaque" }
 hl.window_rule({ match = { class = "(?i)\\.exe$" }, tag = "+compositor-opaque" })
 hl.window_rule({ match = { class = "(?i)^wine$" }, tag = "+compositor-opaque" })
 
--- FL Studio spawns a blank 800x800 XWayland surface with no title — hide it.
-hl.window_rule({
-    match = { class = "^(fl64\\.exe|FL64\\.exe)$", title = "^$" },
-    opacity = "0.0 override 0.0 override",
-})
-
 -- Video webapps
 hl.window_rule({
     match = { initial_title = "((?i)(?:[a-z0-9-]+\\.)*youtube\\.com_/|app\\.zoom\\.us_/wc/home)" },
@@ -130,6 +124,18 @@ hl.window_rule({ match = { class = ".*", tag = "compositor-opaque" },  opacity =
 
 -- self-managed-alpha: pass through untouched — app owns its ARGB alpha
 hl.window_rule({ match = { class = ".*", tag = "self-managed-alpha" }, opacity = "1.0 override 1.0 override" })
+
+-- FL Studio (Wine) maps a stray, untitled 800x800 VCL surface ("TApplication")
+-- as a visible top-level window. It is not part of FL's UI, but it covers the
+-- arrangement and steals focus/clicks. Hide it.
+-- This MUST come after the catch-all opacity rules above: the `class = .*`
+-- default would otherwise put it straight back on screen (last rule wins).
+hl.window_rule({
+    match = { class = "^(?i)(fl64|fl)\\.exe$", title = "^$" },
+    opacity = "0.0 override 0.0 override",
+    no_initial_focus = true,
+    no_focus = true,
+})
 
 -- Fix some dragging issues with XWayland
 hl.window_rule({
