@@ -1,0 +1,11 @@
+#!/bin/bash
+# Noninteractive package authentication, carrying this update's pin contract.
+set -euo pipefail
+[[ "${1:-}" != -n ]] || shift
+tool="${1:-}"
+if [[ "${tool##*/}" == pacman && -n "${SMPLOS_PACKAGE_PLAN:-}" ]]; then
+    shift
+    exec sudo -n python3 "${SMPLOS_PATH:-$HOME/.local/share/smplos}/repo/src/shared/lib/smplos-package-plan.py" \
+        --guard-pacman "$SMPLOS_PACKAGE_PLAN" "$@"
+fi
+exec sudo -n "$@"
