@@ -106,6 +106,19 @@ esac
         self.assertIn("sudo -n pacman -S --noconfirm --ask 4 yay", calls)
         self.assertNotIn("package-binary", calls)
 
+    def test_repository_yay_enrollment_preserves_inherited_package_pin_guard(self):
+        result = subprocess.run(
+            ["bash", "-c", """
+smplos_update_sudo() { echo "guarded $*" >> "$CALLS"; touch "$READY"; }
+export -f smplos_update_sudo
+source "$1"
+""", "fixture", str(self.script)], env={**self.env, "REPO_YAY": "1"},
+            capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls.read_text()
+        self.assertIn("guarded pacman -S --noconfirm --ask 4 yay", calls)
+        self.assertNotIn("sudo -n pacman", calls)
+
     def test_working_repo_yay_is_not_reinstalled(self):
         result = self.enroll(REPO_YAY="1", REPO_YAY_INSTALLED="1", YAY_WORKS="1")
         self.assertEqual(result.returncode, 0, result.stderr)

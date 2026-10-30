@@ -88,17 +88,20 @@ cd "$BUILD_DIR"
 # user, so a plain makepkg call is fine; guard against the rare case of a
 # manual root run by falling back to a temp system user.
 echo "  Building eww-smplos from source (this takes ~5-10 minutes)..."
+build_sync=-s
+[[ -z "${SMPLOS_PACKAGE_PLAN:-}" ]] || build_sync=""
+source "$SMPLOS_PATH/repo/src/shared/lib/smplos-pkgbuild.sh" || exit 1
 if [[ $EUID -eq 0 ]]; then
     sudo useradd -m -r _ewwbuild 2>/dev/null || true
     sudo chown -R _ewwbuild:_ewwbuild "$BUILD_DIR"
-    if ! sudo -u _ewwbuild bash -c "cd '$BUILD_DIR' && makepkg -s --noconfirm"; then
+    if ! sudo -u _ewwbuild bash -c "cd '$BUILD_DIR' && makepkg $build_sync --noconfirm"; then
         echo "  ERROR: makepkg failed — will retry on next update"
         sudo userdel -r _ewwbuild 2>/dev/null || true
         exit 1
     fi
     sudo userdel -r _ewwbuild 2>/dev/null || true
 else
-    if ! makepkg -s --noconfirm; then
+    if ! smplos_makepkg -s --noconfirm; then
         echo "  ERROR: makepkg failed — will retry on next update"
         exit 1
     fi

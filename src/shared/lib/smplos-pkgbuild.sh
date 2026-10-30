@@ -21,6 +21,9 @@ smplos_pkgbuild_version() {
 
 smplos_remove_retired_orphan() {
     local pkg="$1"
+    case ",${SMPLOS_PACKAGE_HOLDS:-}," in
+        *",$pkg,"*) echo "  Keeping intentionally held $pkg"; return 0 ;;
+    esac
     if ! pacman -Qq "$pkg" >/dev/null 2>&1; then
         echo "  $pkg not installed - nothing to do"
         return 0
@@ -41,12 +44,28 @@ smplos_remove_retired_orphan() {
     echo "  Removed $pkg"
 }
 
+smplos_makepkg() {
+    if [[ -z "${SMPLOS_PACKAGE_PLAN:-}" ]]; then
+        makepkg "$@"
+        return
+    fi
+    local auth="${SMPLOS_PATH:-$HOME/.local/share/smplos}/repo/src/shared/bin/smplos-update-pacman-auth"
+    [[ -x "$auth" ]] || { echo "  ERROR: missing pinned package authentication helper" >&2; return 1; }
+    # Keep system/user build settings, overriding only package authentication.
+    makepkg --config <(printf 'source_makepkg_config %q\nPACMAN_AUTH=(%q)\n' \
+        "${MAKEPKG_CONF:-/etc/makepkg.conf}" "$auth") "$@"
+}
+
 # smplos_pkgbuild_install DIR [PACMAN_FLAGS...]: package a scratch copy as the
 # invoking user, then `sudo pacman -U` the package. Non-zero on any failure
 # (offline, build error); the installed package, if any, is left as it was.
 smplos_pkgbuild_install() {
     local dir="$1" build pkg rc=1
+    local pin_args=()
     shift
+    if [[ -n "${SMPLOS_PACKAGE_HOLDS:-}" ]]; then
+        pin_args=(--ask 1 --ignore "$SMPLOS_PACKAGE_HOLDS")
+    fi
     [[ -f "$dir/PKGBUILD" ]] || { echo "  $dir/PKGBUILD not found"; return 1; }
     if [[ $EUID -eq 0 ]]; then
         echo "  makepkg can't run as root; run smplos-migrate as your user"
@@ -54,13 +73,13 @@ smplos_pkgbuild_install() {
     fi
     if ! command -v makepkg &>/dev/null || ! command -v fakeroot &>/dev/null; then
         echo "  Installing build tools (base-devel)"
-        sudo pacman -S --needed --noconfirm base-devel git || return 1
+        sudo pacman -S --needed --noconfirm "${pin_args[@]}" base-devel git || return 1
     fi
     build=$(mktemp -d "${TMPDIR:-/tmp}/smplos-pkgbuild.XXXXXX") || return 1
     cp -a "$dir/." "$build/" || { rm -rf "$build"; return 1; }
-    if (cd "$build" && makepkg -s --noconfirm); then
+    if (cd "$build" && smplos_makepkg -s --noconfirm); then
         pkg=$(find "$build" -maxdepth 1 -name '*.pkg.tar.*' ! -name '*-debug-*' | head -1)
-        [[ -n "$pkg" ]] && sudo pacman -U --noconfirm "$@" "$pkg" && rc=0
+        [[ -n "$pkg" ]] && sudo pacman -U --noconfirm "${pin_args[@]}" "$@" "$pkg" && rc=0
     fi
     rm -rf "$build"
     return $rc

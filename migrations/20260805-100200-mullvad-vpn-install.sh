@@ -74,17 +74,20 @@ cp -a "$PKGBUILD_DIR"/. "$BUILD_DIR/"
 rm -rf "$BUILD_DIR/pkg" "$BUILD_DIR/src" "$BUILD_DIR"/*.pkg.tar.* 2>/dev/null || true
 
 echo "  Building mullvad-vpn-bin (fetch + verify signed .deb from cdn.mullvad.net)..."
+build_sync=-s
+[[ -z "${SMPLOS_PACKAGE_PLAN:-}" ]] || build_sync=""
+source "$SMPLOS_PATH/repo/src/shared/lib/smplos-pkgbuild.sh" || exit 1
 if [[ $EUID -eq 0 ]]; then
     sudo useradd -m -r _mvbuild 2>/dev/null || true
     sudo chown -R _mvbuild:_mvbuild "$BUILD_DIR"
-    if ! sudo -u _mvbuild bash -c "cd '$BUILD_DIR' && makepkg -s --noconfirm"; then
+    if ! sudo -u _mvbuild bash -c "cd '$BUILD_DIR' && makepkg $build_sync --noconfirm"; then
         echo "  ERROR: makepkg failed — will retry on next update"
         sudo userdel -r _mvbuild 2>/dev/null || true
         exit 1
     fi
     sudo userdel -r _mvbuild 2>/dev/null || true
 else
-    if ! (cd "$BUILD_DIR" && makepkg -s --noconfirm); then
+    if ! (cd "$BUILD_DIR" && smplos_makepkg -s --noconfirm); then
         echo "  ERROR: makepkg failed — will retry on next update"
         exit 1
     fi

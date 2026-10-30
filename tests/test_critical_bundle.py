@@ -80,6 +80,9 @@ class SystemUpgradeTests(unittest.TestCase):
             (bin_dir / tool).chmod(0o755)
         self.state = root / "state"
         self.home = root / "home"
+        library = root / "repo/src/shared/lib"
+        library.mkdir(parents=True)
+        (library / "smplos-package-plan.py").write_text("raise SystemExit(0)\n")
         self.env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(self.calls),
                         HOME=str(self.home), LANG="es_ES.UTF-8", LC_ALL="")
 
@@ -90,6 +93,8 @@ class SystemUpgradeTests(unittest.TestCase):
                         'PACKAGES_IF_INSTALLED="nvidia-open-dkms nvidia-utils"\n' + conf_extra)
         script = "\n".join([
             "UPDATE_MODE=full", "NETWORK_OK=1", "UPDATE_FAILED=0", "SYSTEM_UPGRADED=0",
+            f"SMPLOS_PATH={shlex.quote(self.temp.name)}",
+            "SMPLOS_PACKAGE_PLAN=unused-in-fixture",
             "check_update_power() { :; }",
             f"STATE_DIR={shlex.quote(str(self.state))}",
             'APPLIED_BUNDLE_FILE="$STATE_DIR/critical-bundle-applied"',
@@ -98,6 +103,11 @@ class SystemUpgradeTests(unittest.TestCase):
             f"CRITICAL_LIST_FILE={shlex.quote(str(POLICY / 'critical-packages.txt'))}",
             "DEFAULT_CRITICAL_PACKAGES=(hyprland)", "APPS_EXTRA_IGNORE=(pacman libalpm)",
             'REBOOT_MARKER="$HOME/.local/state/smplos/reboot-pending"',
+            """prepare_package_plan() {
+    [[ -n "${AVAILABLE:-}" ]] || { echo "could not compare candidate"; return 1; }
+    PACKAGE_HOLDS=""
+    [[ "$AVAILABLE" == 0.56.* ]] || PACKAGE_HOLDS=hyprland
+}""",
             *(function(name) for name in ("csv_join", "load_critical_packages", "refresh_bundle_snapshot",
                                           "stack_versions", "mark_reboot_pending", "system_upgrade",
                                           "critical_bundle_prompt_and_apply")),
@@ -112,7 +122,7 @@ class SystemUpgradeTests(unittest.TestCase):
 
     def test_validated_series_upgrades_everything_in_one_transaction(self):
         out, calls = self.run_updater_step("system_upgrade", AVAILABLE="0.56.2-4", INSTALLED_AFTER="0.56.2-4")
-        self.assertEqual(calls, ["-Sy --noconfirm", "-Su --noconfirm"])
+        self.assertEqual(calls, ["-Sy --noconfirm", "-Su --noconfirm --ask 1"])
         self.assertIn("RESULT failed=0 upgraded=1 series=0.56", out)
         marker = self.home / ".local/state/smplos/reboot-pending"
         self.assertTrue(marker.exists(), "a new compositor needs a new session")
@@ -120,11 +130,10 @@ class SystemUpgradeTests(unittest.TestCase):
         notifier = (ROOT / "src/shared/bin/smplos-reboot-notify").read_text()
         self.assertIn('MARKER="$HOME/.local/state/smplos/reboot-pending"', notifier)
 
-    def test_unvalidated_series_stops_the_entire_upgrade(self):
+    def test_unvalidated_series_preserves_supported_compositor_and_continues(self):
         out, calls = self.run_updater_step("system_upgrade", AVAILABLE="0.57.0-1")
-        self.assertEqual(calls, ["-Sy --noconfirm"])
-        self.assertIn("Hyprland 0.57.0-1", out)
-        self.assertIn("RESULT failed=1 upgraded=0", out)
+        self.assertEqual(calls, ["-Sy --noconfirm", "-Su --noconfirm --ask 1 --ignore hyprland"])
+        self.assertIn("RESULT failed=0 upgraded=1", out)
         self.assertFalse((self.home / ".local/state/smplos/reboot-pending").exists())
 
     def test_an_unknown_version_stops_the_entire_upgrade(self):
@@ -136,7 +145,7 @@ class SystemUpgradeTests(unittest.TestCase):
     def test_held_series_that_blocks_the_upgrade_is_reported(self):
         out, _ = self.run_updater_step("system_upgrade", AVAILABLE="0.57.0-1", SU_FAIL="1")
         self.assertIn("RESULT failed=1 upgraded=0", out)
-        self.assertIn("no partial library/driver upgrade", out)
+        self.assertIn("system update failed", out)
 
     def test_failed_refresh_or_upgrade_is_reported_not_hidden(self):
         out, calls = self.run_updater_step("system_upgrade", AVAILABLE="0.56.2-4", SY_FAIL="1")
@@ -148,7 +157,7 @@ class SystemUpgradeTests(unittest.TestCase):
     def test_qemu_conflict_is_accepted_only_in_the_full_upgrade_transaction(self):
         out, calls = self.run_updater_step(
             "system_upgrade", AVAILABLE="0.56.2-4", QQ_qemu_block_gluster="qemu-block-gluster")
-        self.assertEqual(calls, ["-Sy --noconfirm", "-Su --noconfirm --ask 4"])
+        self.assertEqual(calls, ["-Sy --noconfirm", "-Su --noconfirm --ask 5"])
         self.assertIn("RESULT failed=0 upgraded=1", out)
 
     def test_bundle_waits_for_a_completed_upgrade(self):
@@ -161,7 +170,7 @@ class SystemUpgradeTests(unittest.TestCase):
         _, calls = self.run_updater_step("system_upgrade\ncritical_bundle_prompt_and_apply",
                                          AVAILABLE="0.56.2-4", QQ_nvidia_open_dkms="nvidia-open-dkms",
                                          QQ_nvidia_utils="nvidia-580xx-utils")
-        self.assertEqual(calls[-1], "-S --noconfirm --needed linux-lts kernel-modules-hook nvidia-open-dkms")
+        self.assertEqual(calls[-1], "-S --noconfirm --needed --ask 1 linux-lts kernel-modules-hook nvidia-open-dkms")
         self.assertEqual((self.state / "critical-bundle-applied").read_text().strip(), "test-1")
 
     def test_series_parsing_ignores_anything_but_major_minor(self):

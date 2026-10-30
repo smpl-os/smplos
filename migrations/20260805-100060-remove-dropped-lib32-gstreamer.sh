@@ -19,6 +19,11 @@
 # own system upgrade this blocker would otherwise fail on the same run.
 set -uo pipefail
 
+if [[ -n "${SMPLOS_PACKAGE_PLAN:-}" ]]; then
+    echo "  Retaining legacy packages and dependencies under the compatible package plan."
+    exit 0
+fi
+
 DROPPED=(
     lib32-gst-plugins-good lib32-gst-plugins-base lib32-gst-plugins-base-libs
     lib32-gstreamer lib32-libcap lib32-pam lib32-audit lib32-libnsl lib32-libtirpc

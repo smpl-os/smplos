@@ -731,6 +731,53 @@ class InstalledStateTests(unittest.TestCase):
         self.assertIn("Malformed smpl-apps", errors)
         self.assertIn("Repository updates remain", errors)
 
+    def test_compatible_holds_are_reported_separately_from_failed_updates(self):
+        self.available["hyprland"] = "0.57.0-1"
+        self.pending = f"hyprland {self.packages['hyprland']} -> 0.57.0-1 [ignored]\n"
+        plan = self.home / "packages.json"
+        plan.write_text(json.dumps({"schema": 1, "targets": {}, "removals": {}, "holds": {
+            "hyprland": {"version": self.packages["hyprland"], "reason": "supported series"},
+        }}))
+        audit = CHECK.Audit(self.home, self.repo, self.root, self.runner)
+        audit.snapshot()
+        audit.package_plan(plan)
+        audit.system()
+        self.assertEqual(audit.report["errors"], [])
+        self.assertEqual(audit.report["package_status"]["hyprland"]["status"], "held")
+        self.assertEqual(audit.report["pending_repo_updates"], [])
+        self.assertEqual(len(audit.report["held_repo_updates"]), 1)
+
+    def test_modified_hold_or_missing_eligible_target_remains_an_error(self):
+        plan = self.home / "packages.json"
+        plan.write_text(json.dumps({"schema": 1, "targets": {"glibc": "99.0-1"}, "removals": {}, "holds": {
+            "hyprland": {"version": "0.55.0-1", "reason": "supported series"},
+        }}))
+        audit = CHECK.Audit(self.home, self.repo, self.root, self.runner)
+        audit.snapshot()
+        audit.package_plan(plan)
+        self.assertNotIn("hyprland", audit.report["intentional_holds"])
+        self.assertIn("Intentional hold was changed", "\n".join(audit.report["errors"]))
+        self.assertIn("Planned package target was not delivered", "\n".join(audit.report["errors"]))
+
+    def test_native_pin_with_verified_unchanged_package_does_not_require_new_release_target(self):
+        self.packages["nemo-smpl"] = "1.0-1"
+        plan = self.home / "packages.json"
+        plan.write_text(json.dumps({"schema": 1, "targets": {}, "removals": {}, "holds": {
+            "nemo-smpl": {"version": "1.0-1", "reason": "pacman IgnorePkg"},
+        }}))
+        audit = CHECK.Audit(self.home, self.repo, self.root, self.runner)
+        audit.snapshot()
+        audit.package_plan(plan)
+        audit.release_component_result("nemo-smpl", {"status": "held", "after": "1.0-1"})
+        self.assertEqual(audit.report["errors"], [])
+
+    def test_native_pin_requires_a_matching_verified_package_hold(self):
+        result = {"status": "held", "after": "1.0-1"}
+        audit = CHECK.Audit(self.home, self.repo, self.root, self.runner)
+        audit.snapshot()
+        audit.release_component_result("nemo-smpl", result)
+        self.assertIn("native hold was not verified", "\n".join(audit.report["errors"]))
+
     def test_every_package_is_compared_not_just_the_critical_shortlist(self):
         self.packages["unlisted-library"] = "1.0-1"
         self.available["unlisted-library"] = "2.0-1"
@@ -1096,6 +1143,24 @@ class UpdaterFlowTests(unittest.TestCase):
         policy = self.repo / "src/shared/update-policy"
         policy.mkdir(parents=True)
         (policy / "critical-bundle.conf").write_text('HYPRLAND_SERIES="0.56"\n')
+        library = self.repo / "src/shared/lib"
+        library.mkdir(parents=True)
+        (library / "smplos-package-plan.py").write_text("""import json, os, sys
+from pathlib import Path
+if sys.argv[1:2] == ["--guard-pacman"]:
+    os.execvp("pacman", ["pacman", *sys.argv[3:]])
+if sys.argv[1:2] == ["--verify-installed"]:
+    sys.exit(int(os.environ.get("PLAN_VERIFY_FAIL", "0")))
+if os.environ.get("PLAN_FAIL") == "1":
+    sys.exit("No compatible pinned transaction")
+holds = {}
+if os.environ.get("CUSTOM_HOLD") == "1":
+    holds["glibc"] = {"version": "2.44-1", "reason": "pacman IgnorePkg"}
+if os.environ.get("NEW_HYPRLAND") == "1":
+    holds["hyprland"] = {"version": "0.56.2-4", "reason": "supported Hyprland 0.56 stack"}
+Path(sys.argv[sys.argv.index("--output") + 1]).write_text(json.dumps(
+    {"schema": 1, "holds": holds, "targets": {}, "removals": {}}))
+""")
         for name in ("20260805-100050-clear-ignorepkg-hyprland-eww.sh",
                      "20260805-100060-remove-dropped-lib32-gstreamer.sh",
                      "20261018-000000-remove-orphaned-lib32-mpg123.sh"):
@@ -1116,7 +1181,7 @@ case "$*" in
     -v|"rm -f /etc/sudoers.d/99-smplos-update-transient"|"rm -f /etc/pacman.d/hooks/90-rebuild-paru.hook") exit 0 ;;
     "python3 $HOME/.local/share/smplos/repo/src/shared/bin/smplos-update-handoff --repair-state --uid $UID")
         exit "${STATE_REPAIR_FAIL:-0}" ;;
-    pacman*|flatpak*) exec "$@" ;;
+    pacman*|flatpak*|python3*"--guard-pacman"*) exec "$@" ;;
     *) echo "FORBIDDEN: sudo $*" >&2; exit 99 ;;
 esac
 """)
@@ -1460,14 +1525,14 @@ PY
                 self.assertIn("check --before", calls)
                 self.assertNotIn("--finalize", calls)
 
-    def test_retired_paru_cannot_block_base_with_old_libalpm_dependencies(self):
+    def test_package_planner_not_separate_removal_controls_foreign_helper_compatibility(self):
         result = self.run_body(PARU_INSTALLED="1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.calls.read_text()
-        self.assertLess(calls.index("pacman -R --noconfirm paru-bin"), calls.index("pacman -Su"))
-        self.assertNotIn("-Rns", calls)
+        self.assertNotIn("pacman -R", calls)
+        self.assertIn("pacman -Su", calls)
         self.calls.write_text("")
-        result = self.run_body(PARU_INSTALLED="1", PARU_REMOVE_FAIL="1")
+        result = self.run_body(PARU_INSTALLED="1", PLAN_FAIL="1")
         self.assertNotEqual(result.returncode, 0)
         calls = self.calls.read_text()
         self.assertNotIn("pacman -Su", calls)
@@ -1485,12 +1550,31 @@ PY
         self.assertNotIn("--finalize", calls)
         self.assertIn("check --before", calls)
 
-    def test_custom_package_holds_stop_before_any_package_transaction(self):
+    def test_custom_package_holds_are_passed_to_transaction_and_verification(self):
         result = self.run_body(CUSTOM_HOLD="1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        calls = self.calls.read_text()
+        self.assertIn("pacman -Su --noconfirm --ask 1 --ignore glibc", calls)
+        self.assertIn("native-apps", calls)
+        self.assertIn(f"--package-plan {self.log}.packages.json", calls)
+
+    def test_new_compositor_candidate_does_not_skip_native_or_core_deployment(self):
+        result = self.run_body(NEW_HYPRLAND="1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        calls = self.calls.read_text()
+        self.assertIn("pacman -Su --noconfirm --ask 1 --ignore hyprland", calls)
+        self.assertIn("native-apps --group core", calls)
+        self.assertIn("os-update --deploy --core", calls)
+        self.assertIn("os-update --optional", calls)
+
+    def test_post_transaction_plan_mismatch_prevents_downstream_deployment(self):
+        result = self.run_body(PLAN_VERIFY_FAIL="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("custom IgnorePkg", result.stdout)
-        self.assertNotIn("pacman -S", self.calls.read_text())
-        self.assertNotIn("native-apps", self.calls.read_text())
+        calls = self.calls.read_text()
+        self.assertIn("pacman -Su", calls)
+        self.assertNotIn("native-apps", calls)
+        self.assertNotIn("os-update --deploy", calls)
+        self.assertNotIn("--finalize", calls)
 
     def test_unexpected_exit_persists_interrupted_stage(self):
         self.mock("smplos-update-check", 'kill -TERM "$PPID"\n')
@@ -1502,7 +1586,7 @@ PY
         result = self.run_body(FLATPAK_INSTALLED="1")
         self.assertEqual(result.returncode, 0, result.stdout)
         calls = self.calls.read_text()
-        self.assertIn("--sudoloop=false --sudo sudo --sudoflags=-n", calls)
+        self.assertIn(f"--sudoloop=false --sudo {self.repo}/src/shared/bin/smplos-update-pacman-auth --sudoflags=-n", calls)
         self.assertIn("flatpak --user update -y --noninteractive", calls)
         self.assertIn("sudo -n flatpak --system update -y --noninteractive", calls)
         self.assertNotIn("sudo -v", calls)
@@ -1576,7 +1660,7 @@ PY
         state = self.home / ".local/state/smplos/update"
         state.mkdir(parents=True)
         helper = self.repo / "src/shared/lib/smplos-reboot.sh"
-        helper.parent.mkdir(parents=True)
+        helper.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "src/shared/lib/smplos-reboot.sh", helper)
         boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().replace("-", "").strip()
         marker = state.parent / "reboot-pending"

@@ -14,8 +14,9 @@ smplOS uses a **git-based update system**. The repo is cloned to
    saving passwords or installing passwordless sudo rules.
 3. Fast-forwards a clean `main` checkout, atomically syncs scripts/libraries,
    and re-executes the refreshed wrapper before package/config deployment.
-4. Inventories installed versions and performs the complete official package
-   upgrade, including the supported Hyprland series, libraries and drivers.
+4. Inventories installed versions and prepares a compatible official package
+   transaction, preserving supported compositor and user pins with their
+   necessary dependency closure while updating all other eligible packages.
 5. Enrolls compatible Yay and updates required foreign drivers, public shared
    libraries and transitive dependencies of the core stack.
 6. Delivers core native releases (smpl-apps, st, Nemo, micro and control-surface), deploys essential
@@ -1209,23 +1210,74 @@ python3 -m unittest discover -s tests -p 'test_app_*.py' -v
 
 ## 7. Hyprland/EWW Update Strategy
 
-`smplos-update` upgrades the whole system, the Hyprland stack included, in
-**one** pacman transaction (`pacman -Sy`, then `pacman -Su`). Arch rebuilds
-Hyprland's libraries against new sonames in lockstep, so holding `hyprland`
-back while they move is a partial upgrade: it fails (`installing aquamarine
-(0.15.0-2) breaks dependency 'libaquamarine.so=12-64' required by hyprland`,
-which blocked every system update for a month), and installing the stack
-separately later can pair it with older system libraries than it was built
-against (current builds need `GLIBCXX_3.4.36`), so Hyprland cannot start.
+`smplos-update` prepares one compatible package transaction after refreshing the
+repository databases. `HYPRLAND_SERIES` in
+`src/shared/update-policy/critical-bundle.conf` identifies the supported series.
+Same-series patch releases arrive normally unless explicitly pinned. When the
+repository moves to a newer series, the installed supported compositor and the
+hold roots in `critical-packages.txt` remain installed; this alone no longer
+aborts unrelated updates.
 
-`HYPRLAND_SERIES` in `src/shared/update-policy/critical-bundle.conf` is the
-validated series (for example `0.56`): patch releases of it arrive with the
-normal upgrade. If Arch ships a newer series, or the available version cannot
-be established, **the entire official upgrade stops**. It does not hold the
-compositor and advance its libraries. Other custom `IgnorePkg`/`IgnoreGroup`
-holds also block the upgrade until the user resolves them. A failed refresh
-or upgrade marks the update incomplete, and a changed
-compositor, kernel or graphics driver triggers the reboot reminder.
+The read-only `smplos-package-plan.py` uses the installed libalpm solver
+(supported API versions 14–16), without downloading or committing packages.
+It preserves `IgnorePkg` wildcard and `IgnoreGroup` pins, then extends holds
+through actual version/provider/SONAME requirements and retained consumers until
+libalpm can prepare the remaining transaction. For example, an old compositor
+requiring `libaquamarine.so=12-64` retains its provider if a repository upgrade
+would remove that SONAME; consumers requiring the newer ABI remain back too.
+Libraries that still satisfy the held compositor may update. Kernel and driver
+packages are coupled by their actual constraints, not a blanket graphics-stack
+freeze; final kernel/module and runtime-linkage checks still apply.
+
+This is not an unchecked `--ignore hyprland` partial upgrade or a promise that
+arbitrary mixed package versions work. Pacman still checks the complete
+transaction's dependencies, conflicts and signatures. Missing compatible builds,
+unresolvable new dependency/provider choices, or inconsistent installed packages
+remain explicit blockers requiring a compatible repository build/snapshot or an
+approved coordinated pin change. Package metadata is the dependency contract;
+custom native binaries/plugins still need runtime compatibility validation.
+No old packages are downloaded or downgraded just to satisfy a pin.
+
+The per-run `.packages.json` records targets, replacements, held versions,
+reasons and an input fingerprint. Changed package databases or pin configuration
+require replanning before the base transaction. The fingerprint includes the
+complete effective `pacman-conf` output (including resolved includes/mirrors and
+signature policy), every configured sync database, and installed package
+descriptions. Actual pacman receives a private canonical configuration snapshot,
+retaining existing hook directories and adding its mandatory guard last.
+A native `PreTransaction`/`AbortOnFail` hook compares the fingerprint and exact
+package target set while pacman holds its authoritative database lock, before
+package installation/removal. Same-name version/checksum metadata changes
+therefore abort too. Pacman still computes and downloads its transaction, but
+cannot commit drifted inputs; no alternative database or custom downloader/
+commit engine is used. Its actual installed targets, holds and replacements
+are checked again before permitting app/config deployment.
+Final verification requires every eligible target to be delivered and every
+held version to remain unchanged. Intentional holds are reported separately
+from unexpected pending updates, and are not update failures. Successful
+constrained updates continue core native/config delivery, core verification and
+optional work. Native package pins are retained rather than falsely reporting a
+latest-release install. Child pacman operations and Yay's authentication path
+carry the same pin guard; it refuses ignored-dependency overrides and explicit
+changes to held packages, including implicit replacement/removal targets under
+pacman's lock. Makepkg retains system/user build settings and uses
+the same guarded, noninteractive authentication for dependency installation.
+Legacy root/temp-build-user paths do not install dependencies independently
+under pins; missing prerequisites there are reported for retry. The baseline
+bundle defers if it explicitly targets a held
+package. Neither the old IgnorePkg-cleanup migration nor package preflight
+removes the user's pins.
+
+These are pacman package/group pins: `nemo-smpl` and `control-surface` are actual
+package names. Standalone releases installed in `/usr/local/bin` (the smpl-apps
+bundle, st and micro) are not pacman packages; `IgnorePkg = smpl-apps` does not
+pin that bundle or individual binaries. No separate binary-pin setting is
+introduced here. A missing unpinned candidate dependency remains an explicit
+repository/compatibility blocker, not a fabricated intentional hold.
+
+A failed refresh, solver preparation, transaction or required verification still
+marks the update incomplete. A changed compositor, kernel or graphics driver
+triggers the reboot reminder.
 
 The old Hyprland-pin, force-catch-up and QEMU-removal migrations no longer
 start independent upgrades. They acknowledge a completed managed base upgrade,
@@ -1282,7 +1334,7 @@ When a user clicks "Update OS" in app-center or runs `smplos-update --mode full`
   [one sudo authentication; updater bootstrap and inventory]
 
 ── Pacman ──
-  [complete official upgrade]
+  [verified compatible package transaction, intentional holds preserved]
 
 ── Migrations ──
   ── Migration 20260316-120000-hyprland-blur-rename ──
@@ -1469,16 +1521,15 @@ use Update OS for Brave.
 ### AUR helper: prebuilt Yay, not Paru rebuilds
 
 Update OS uses Yay and removes the old Paru rebuild hook **before** the base
-transaction. After validating the supported base version, old Paru packages
-are removed before upgrading pacman/libalpm: otherwise their old, exact
-libalpm dependency can block the base transaction itself. Removal is
-nonrecursive; unrelated dependencies and both helpers' user configuration and
-caches are preserved. A removal failure stops the base upgrade.
+transaction. Existing foreign packages, including Paru, are not removed just to
+advance a library. Their declared constraints participate in compatible
+planning; an old exact libalpm requirement may retain its provider until a
+compatible package is available. User configuration and caches are preserved.
 
 After the base upgrade, `smplos-ensure-yay` installs/repairs the helper and
 verifies both `--version` and a real `-Q pacman` database query. If a later
 required step fails, the update is incomplete and must be retried; Paru is not
-restored or rebuilt as a fallback. Ordinary AUR app failures are optional.
+rebuilt as a fallback. Ordinary AUR app failures are optional.
 
 `smplos-update-check --classify-aur --output PATH` classifies the local installed
 inventory without network access. Core stack roots, public shared libraries,

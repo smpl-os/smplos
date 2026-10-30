@@ -428,8 +428,18 @@ finish_update() {
 }
 
 # Noninteractive calls fail visibly instead of requesting another password.
-sudo() { command sudo -n "$@"; }
-export -f sudo
+smplos_update_sudo() {
+    local tool="${1:-}"
+    if [[ "${tool##*/}" == pacman && -n "${SMPLOS_PACKAGE_PLAN:-}" ]]; then
+        shift
+        command sudo -n python3 "$SMPLOS_PATH/repo/src/shared/lib/smplos-package-plan.py" \
+            --guard-pacman "$SMPLOS_PACKAGE_PLAN" "$@"
+    else
+        command sudo -n "$@"
+    fi
+}
+sudo() { smplos_update_sudo "$@"; }
+export -f sudo smplos_update_sudo
 export SMPLOS_SUDO_READY=1
 
 csv_join() {
@@ -543,42 +553,37 @@ mark_reboot_pending() {
     return 0
 }
 
-# Never upgrade libraries underneath a held compositor.
+prepare_package_plan() {
+    local planner="$SMPLOS_PATH/repo/src/shared/lib/smplos-package-plan.py"
+    local args=(--series "$HYPRLAND_SERIES" --output "$LOG_FILE.packages.json") name
+    for name in "${CRITICAL_PACKAGES[@]}"; do args+=(--hold "$name"); done
+    python3 "$planner" "${args[@]}" || return 1
+    PACKAGE_HOLDS=$(python3 - "$LOG_FILE.packages.json" <<'PY'
+import json, re, sys
+plan = json.load(open(sys.argv[1]))
+names = list(plan["holds"])
+if not all(re.fullmatch(r"[A-Za-z0-9@._+:-]+", name) for name in names):
+    sys.exit("Invalid package name in compatibility plan")
+print(",".join(names))
+PY
+    ) || return 1
+    export SMPLOS_PACKAGE_PLAN="$LOG_FILE.packages.json"
+    export SMPLOS_PACKAGE_HOLDS="$PACKAGE_HOLDS"
+    CRITICAL_IGNORE="${CRITICAL_IGNORE}${PACKAGE_HOLDS:+,$PACKAGE_HOLDS}"
+}
+
+# libalpm retains pins and the dependency/SONAME closure needed by them.
 system_upgrade() {
-    local available before held=0
+    local before
     if ! sudo pacman -Sy --noconfirm; then
         echo "  WARNING: could not refresh package databases (check internet/mirrors)"
         UPDATE_FAILED=1
         return 0
     fi
-    # pacman translates field labels; read them in the C locale.
-    available=$(LC_ALL=C pacman -Si hyprland 2>/dev/null | awk '/^Version/ {print $3; exit}')
-    if pacman -Q hyprland >/dev/null 2>&1 && [[ -z "$HYPRLAND_SERIES" || -z "$available" ]]; then
-        held=1
-        echo "  ERROR: could not compare Hyprland with the supported series."
-    elif pacman -Q hyprland >/dev/null 2>&1 && [[ "${available#*:}" != "$HYPRLAND_SERIES".* ]]; then
-        held=1
-        echo "  ERROR: Hyprland $available is outside the supported $HYPRLAND_SERIES series."
-    fi
-    if [[ $held -eq 1 ]]; then
-        echo "  Stopping the entire system upgrade; no partial library/driver upgrade will be attempted."
+    if ! prepare_package_plan; then
+        echo "  ERROR: no verified compatible package transaction; no upgrade attempted."
         UPDATE_FAILED=1
         return 0
-    fi
-    # A retired helper's pinned libalpm dependency must not block the base upgrade.
-    local package retired=()
-    for package in paru paru-bin paru-git; do
-        if pacman -Qq "$package" >/dev/null 2>&1; then
-            retired+=("$package")
-        fi
-    done
-    if [[ ${#retired[@]} -gt 0 ]]; then
-        echo "  Retiring Paru before the libalpm upgrade; dependencies and user caches are preserved."
-        if ! sudo pacman -R --noconfirm "${retired[@]}"; then
-            echo "  ERROR: cannot retire Paru safely; system upgrade stopped."
-            UPDATE_FAILED=1
-            return 0
-        fi
     fi
     before=$(stack_versions)
     local conflict_args=()
@@ -586,7 +591,15 @@ system_upgrade() {
         # Accept the official replacement conflict inside the full transaction.
         conflict_args=(--ask 4)
     fi
-    if sudo pacman -Su --noconfirm "${conflict_args[@]}"; then
+    local hold_args=()
+    [[ -z "$PACKAGE_HOLDS" ]] || hold_args=(--ignore "$PACKAGE_HOLDS")
+    # Never accept libalpm's prompt to install an ignored dependency anyway.
+    # --ask toggles the default answer; retain the QEMU replacement policy.
+    local answer_mask=1
+    [[ ${#conflict_args[@]} -eq 0 ]] || answer_mask=5
+    if sudo pacman -Su --noconfirm --ask "$answer_mask" "${hold_args[@]}" &&
+            python3 "$SMPLOS_PATH/repo/src/shared/lib/smplos-package-plan.py" \
+                --verify-installed "$SMPLOS_PACKAGE_PLAN"; then
         SYSTEM_UPGRADED=1
         refresh_bundle_snapshot
     else
@@ -661,12 +674,22 @@ critical_bundle_prompt_and_apply() {
     for optional in "${optional_packages[@]}"; do
         [[ "$(pacman -Qq "$optional" 2>/dev/null)" == "$optional" ]] && bundle_packages+=("$optional")
     done
+    local specification
+    for specification in "${bundle_packages[@]}"; do
+        case ",${SMPLOS_PACKAGE_HOLDS:-}," in
+            *",${specification%%=*},"*)
+                echo "  Critical bundle deferred: ${specification%%=*} is intentionally held."
+                return 0 ;;
+        esac
+    done
 
     echo "── Critical bundle ──"
     echo "  Applying $bundle_id: $bundle_desc"
     echo "  Packages: ${bundle_packages[*]}"
     echo
-    if sudo pacman -S --noconfirm --needed "${bundle_packages[@]}"; then
+    local hold_args=(--ask 1)
+    [[ -z "${SMPLOS_PACKAGE_HOLDS:-}" ]] || hold_args+=(--ignore "$SMPLOS_PACKAGE_HOLDS")
+    if sudo pacman -S --noconfirm --needed "${hold_args[@]}" "${bundle_packages[@]}"; then
         printf '%s\n' "$bundle_id" > "$APPLIED_BUNDLE_FILE"
         : > "$BUNDLE_SNAPSHOT_FILE"
         for spec in "${bundle_packages[@]}"; do
@@ -718,33 +741,6 @@ detect_network() {
     fi
 }
 
-prepare_pacman_transaction() {
-    [[ "$NETWORK_OK" -eq 1 ]] || return 0
-
-    local migration
-    for migration in 20260805-100050-clear-ignorepkg-hyprland-eww.sh \
-                     20260805-100060-remove-dropped-lib32-gstreamer.sh; do
-        if ! bash "$SMPLOS_PATH/repo/migrations/$migration"; then
-            echo "  ERROR: package preflight failed: $migration"
-            UPDATE_FAILED=1
-            return 1
-        fi
-    done
-
-    local directive values
-    for directive in IgnorePkg IgnoreGroup; do
-        values=$(pacman-conf "$directive") || {
-            echo "ERROR: cannot inspect pacman $directive policy"
-            return 1
-        }
-        if [[ -n "$values" ]]; then
-            echo "ERROR: custom $directive holds prevent a complete upgrade: $values"
-            echo "Resolve those holds before Update OS; they were not changed."
-            return 1
-        fi
-    done
-}
-
 # Log all output to file for debugging
 LOG_DIR="$HOME/.local/state/smplos/update"
 LOG_FILE="$SMPLOS_UPDATE_LOG_FILE"
@@ -786,7 +782,7 @@ if [[ "$UPDATE_MODE" == "apps" ]]; then
 else
     echo "══════════════════════════════════════"
     echo "  smplOS Full System Update"
-    echo "  (complete base upgrade, then desktop and apps)"
+    echo "  (compatible package upgrade, then desktop and apps)"
     echo "══════════════════════════════════════"
 fi
 if [[ "$NETWORK_OK" -eq 0 ]]; then
@@ -813,6 +809,8 @@ echo
 
 # ── Step 2: Official repos ───────────────────────────────────────────────────
 update_stage system-packages
+PACKAGE_HOLDS=""
+unset SMPLOS_PACKAGE_PLAN SMPLOS_PACKAGE_HOLDS
 if [[ "$UPDATE_MODE" == "apps" ]]; then
     echo "  Host packages are updated only by Update OS; no partial pacman upgrade."
 else
@@ -820,7 +818,7 @@ else
     if [[ "$NETWORK_OK" -eq 0 ]]; then
         echo "  Skipped: no internet connection"
         UPDATE_FAILED=1
-    elif check_update_power && prepare_pacman_transaction; then
+    elif check_update_power; then
         system_upgrade
     else
         UPDATE_FAILED=1
@@ -871,7 +869,8 @@ PY
         UPDATE_FAILED=1
     fi
     if [[ $AUR_POLICY_READY -eq 1 && -n "$CORE_AUR_PACKAGES" ]]; then
-        if ! _yay_run -Sua --noconfirm --sudoloop=false --sudo sudo --sudoflags=-n \
+        if ! _yay_run -Sua --noconfirm --sudoloop=false \
+            --sudo "$SMPLOS_PATH/repo/src/shared/bin/smplos-update-pacman-auth" --sudoflags=-n \
             --ignore "$CRITICAL_IGNORE,nemo-smpl,control-surface,grafium-bin,eww-smplos${OPTIONAL_AUR_PACKAGES:+,$OPTIONAL_AUR_PACKAGES}"; then
             echo "  ERROR: required AUR drivers/libraries were not updated."
             UPDATE_FAILED=1
@@ -916,8 +915,11 @@ elif [[ "$UPDATE_MODE" == full ]]; then
 fi
 
 update_stage core-verification
+package_check_args=()
+[[ -z "${SMPLOS_PACKAGE_PLAN:-}" ]] || package_check_args=(--package-plan "$SMPLOS_PACKAGE_PLAN")
 if smplos-update-check --core-only --before "$LOG_FILE.before.json" \
-    --output "$LOG_FILE.core.json" --apps-report "$LOG_FILE.apps.json" --mode "$UPDATE_MODE"; then
+    --output "$LOG_FILE.core.json" --apps-report "$LOG_FILE.apps.json" --mode "$UPDATE_MODE" \
+    "${package_check_args[@]}"; then
     if [[ $UPDATE_FAILED -eq 0 ]]; then
         CORE_VERIFIED=1
         update_stage core-verified
@@ -943,12 +945,16 @@ update_stage aur
 if [[ "$UPDATE_MODE" == full && $CORE_VERIFIED -eq 1 && $AUR_POLICY_READY -eq 1 ]]; then
     echo "── Optional AUR apps (background priority) ──"
     if [[ "$NETWORK_OK" -eq 1 ]] && check_update_power; then
-        BRAVE_TARGET_REQUESTED=1
-        run_optional "Brave target capture" smplos-update-check \
-            --capture-brave-target --output "$LOG_FILE.brave.json"
+        case ",${SMPLOS_PACKAGE_HOLDS:-}," in
+            *,brave-bin,*) echo "  Brave: intentionally held; not requesting a newer AUR target." ;;
+            *)
+                BRAVE_TARGET_REQUESTED=1
+                run_optional "Brave target capture" smplos-update-check \
+                    --capture-brave-target --output "$LOG_FILE.brave.json" ;;
+        esac
         if [[ -n "$OPTIONAL_AUR_PACKAGES" ]]; then
             run_optional "Optional AUR apps" _yay_run -Sua --noconfirm --sudoloop=false \
-                --sudo sudo --sudoflags=-n \
+                --sudo "$SMPLOS_PATH/repo/src/shared/bin/smplos-update-pacman-auth" --sudoflags=-n \
                 --ignore "$CRITICAL_IGNORE,nemo-smpl,control-surface,grafium-bin,eww-smplos${CORE_AUR_PACKAGES:+,$CORE_AUR_PACKAGES}"
         fi
     else
@@ -1021,7 +1027,7 @@ echo
 
 check_args=(--before "$LOG_FILE.before.json" --output "$LOG_FILE.after.json"
     --apps-report "$LOG_FILE.apps.json"
-    --mode "$UPDATE_MODE")
+    --mode "$UPDATE_MODE" "${package_check_args[@]}")
 [[ $BRAVE_TARGET_REQUESTED -eq 0 ]] || check_args+=(--brave-report "$LOG_FILE.brave.json")
 for warning in "${OPTIONAL_WARNINGS[@]}"; do check_args+=(--optional-warning "$warning"); done
 [[ $UPDATE_FAILED -eq 0 ]] || check_args+=(--required-error "A required update operation failed; see $LOG_FILE")

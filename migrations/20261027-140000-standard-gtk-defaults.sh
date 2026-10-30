@@ -15,7 +15,12 @@ if (( ${#missing[@]} )); then
         echo "  GTK icon package installation deferred until the full system upgrade"
         exit 75
     fi
-    pkexec pacman -S --needed --noconfirm "${missing[@]}"
+    if [[ -n "${SMPLOS_PACKAGE_PLAN:-}" ]]; then
+        pkexec python3 "$lib/smplos-package-plan.py" --guard-pacman "$SMPLOS_PACKAGE_PLAN" \
+            -S --needed --noconfirm "${missing[@]}"
+    else
+        pkexec pacman -S --needed --noconfirm "${missing[@]}"
+    fi
     for package in "${missing[@]}"; do
         pacman -Q "$package"
     done

@@ -1197,6 +1197,12 @@ rebuild-app-cache() { :; }
         self.assertEqual(results, {})
         for relative, data in personal.items():
             self.assertEqual((self.home / relative).read_bytes(), data, relative)
+        held = self.shell(script + "\nupdate_nemo_smpl() { echo forbidden-pinned-install; return 99; }\n" + main,
+                          GROUP="all", SMPLOS_PACKAGE_HOLDS="nemo-smpl")
+        self.assertEqual(held.returncode, 0, held.stderr)
+        self.assertNotIn("forbidden-pinned-install", held.stdout)
+        self.assertEqual(json.loads((self.home / "all.json").read_text())["components"]["nemo-smpl"]["status"],
+                         "held")
 
     def test_full_wrapper_records_deployment_and_native_failures(self):
         source = (ROOT / "src/shared/bin/smplos-update").read_text()

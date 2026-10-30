@@ -432,6 +432,12 @@ class Audit:
             self.release_component_result(component, result)
 
     def release_component_result(self, component, result):
+        if isinstance(result, dict) and result.get("status") == "held":
+            hold = self.report.get("intentional_holds", {}).get(component)
+            installed = self.report["packages"].get(component)
+            if not hold or installed != hold["version"] or result.get("after") != installed:
+                self.error(f"{component}: native hold was not verified against the package plan")
+            return
         if not isinstance(result, dict) or result.get("status") not in ("current", "updated"):
             self.error(f"{component}: native release update was not completed; see native_updates/transcript")
             return
@@ -637,6 +643,33 @@ class Audit:
         if retained.keys() - checked:
             self.error("Retained optional smpl-apps receipt is not covered by installed checksums")
 
+    def package_plan(self, path):
+        plan = json.loads(path.read_text())
+        if (plan.get("schema") != 1 or not isinstance(plan.get("holds"), dict)
+                or not isinstance(plan.get("targets"), dict) or not isinstance(plan.get("removals"), dict)):
+            raise ValueError("Invalid package compatibility plan")
+        packages = self.report["packages"]
+        holds = {}
+        for name, entry in plan["holds"].items():
+            if (not isinstance(entry, dict) or not isinstance(entry.get("version"), str)
+                    or not isinstance(entry.get("reason"), str)):
+                raise ValueError(f"Invalid hold for {name}")
+            if packages.get(name) != entry["version"]:
+                self.error(f"Intentional hold was changed: {name}; expected {entry['version']}, "
+                           f"installed {packages.get(name, 'missing')}")
+            else:
+                holds[name] = entry
+        self.report["intentional_holds"] = holds
+        for name, version in plan["targets"].items():
+            installed = packages.get(name)
+            if installed != version:
+                comparison = self.command("vercmp", installed or "0", version)
+                if installed is None or comparison is None or comparison.returncode or comparison.stdout.strip() != "1":
+                    self.error(f"Planned package target was not delivered: {name} {version}")
+        for name in plan["removals"]:
+            if name in packages and name not in plan["targets"]:
+                self.error(f"Planned package replacement was not completed: {name}")
+
     def repository_versions(self):
         result = self.command("pacman", "-Sl")
         repositories = {}
@@ -667,8 +700,11 @@ class Audit:
                     self.error(f"Cannot compare installed and repository versions of {name}")
                     status = "unknown"
                 elif comparison.stdout.strip() == "-1":
-                    status = "pending"
-                    self.error(f"Package was not updated: {name} {installed} -> {available}")
+                    if name in self.report.get("intentional_holds", {}):
+                        status = "held"
+                    else:
+                        status = "pending"
+                        self.error(f"Package was not updated: {name} {installed} -> {available}")
                 elif comparison.stdout.strip() == "0":
                     status = "current"
                 else:
@@ -687,8 +723,14 @@ class Audit:
             self.error(f"Package database/dependencies are inconsistent: {result.stdout}{result.stderr}")
         result = self.command("pacman", "-Qu")
         if result is not None:
-            self.report["pending_repo_updates"] = result.stdout.splitlines()
-            if result.stdout.strip() or result.stderr.strip() or result.returncode not in (0, 1):
+            held, pending = [], []
+            holds = self.report.get("intentional_holds", {})
+            for line in result.stdout.splitlines():
+                fields = line.split()
+                (held if fields and fields[0] in holds else pending).append(line)
+            self.report["pending_repo_updates"] = pending
+            self.report["held_repo_updates"] = held
+            if pending or result.stderr.strip() or result.returncode not in (0, 1):
                 self.error(f"Repository updates remain or could not be checked: {result.stdout}{result.stderr}")
         packages = self.report["packages"]
         recipe = self.repo / "src/shared/pkgbuilds/eww-smplos/PKGBUILD"
@@ -830,12 +872,18 @@ class Audit:
                 print(f"  {name}: {item.get('before') or 'not recorded'} -> {item['installed']}; "
                       f"target={target}; {item['status']}")
             print(f"  Compared {len(statuses)} installed packages; "
-                  f"{sum(item['status'] == 'pending' for item in statuses.values())} still pending.")
+                  f"{sum(item['status'] == 'pending' for item in statuses.values())} still pending; "
+                  f"{sum(item['status'] == 'held' for item in statuses.values())} intentionally held.")
+            for name, hold in self.report.get("intentional_holds", {}).items():
+                print(f"  Held {name} {hold['version']}: {hold['reason']}")
         for name, change in self.report.get("package_changes", {}).items():
             print(f"  Package change {name}: {change['before'] or 'absent'} -> {change['after'] or 'removed'}")
         for name, item in sorted(self.report.get("native_updates", {}).items()):
             if not isinstance(item, dict):
                 print(f"  Native {name}: invalid release result")
+                continue
+            if item.get("status") == "held":
+                print(f"  Native {name}: intentionally held at {item.get('after')}; package pin preserved")
                 continue
             print(f"  Native {name}: {item.get('before') or 'not recorded'} -> "
                   f"{item.get('after') or 'not recorded'}; "
@@ -893,6 +941,7 @@ def main():
     parser.add_argument("--required-error", action="append", default=[])
     parser.add_argument("--mode", choices=("full", "apps", "bootstrap"), default="full")
     parser.add_argument("--before", type=Path)
+    parser.add_argument("--package-plan", type=Path, help="This run's verified compatible transaction and holds")
     parser.add_argument("--apps-report", type=Path, help="This run's native release outcomes")
     parser.add_argument("--capture-brave-target", action="store_true",
                         help="Record the AUR Brave target before upgrading, without installing anything")
@@ -901,7 +950,7 @@ def main():
     args = parser.parse_args()
     inventory_actions = (args.snapshot, args.classify_aur, args.capture_brave_target)
     verification_options = (
-        args.before or args.apps_report or args.optional_apps_report or args.brave_report
+        args.before or args.package_plan or args.apps_report or args.optional_apps_report or args.brave_report
         or args.core_only or args.optional_warning or args.required_error
     )
     if sum(inventory_actions) > 1 or (
@@ -930,6 +979,11 @@ def main():
         if args.classify_aur:
             audit.aur_policy()
         elif not args.snapshot and not args.capture_brave_target:
+            if args.package_plan:
+                try:
+                    audit.package_plan(args.package_plan)
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    audit.error(f"Package compatibility plan could not be verified: {error}")
             audit.verify(args.mode)
             if args.brave_report:
                 try:
