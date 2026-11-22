@@ -39,6 +39,7 @@ class PinPlanTests(unittest.TestCase):
         self.target_dependencies = {}
         self.owned_files = {}
         self.needed_sonames = {}
+        self.available_provides = {}
         self.database = self.fixture.base / "db"
         (self.database / "local").mkdir(parents=True)
         (self.database / "local/ALPM_DB_VERSION").write_text("9\n")
@@ -63,7 +64,9 @@ class PinPlanTests(unittest.TestCase):
             versions = dict(line.split() for line in self.responses_used.splitlines())
             output = "".join(
                 f"Name : {name}\nVersion : {versions[name]}\n"
-                f"Provides : {' '.join(self.target_provides.get(name, self.fixture.provides.get(name, ['None'])))}\n"
+                f"Provides : {' '.join(self.target_provides.get(
+                    name, self.available_provides.get(
+                        name, self.fixture.provides.get(name, ['None']))))}\n"
                 f"Depends On : {' '.join(self.target_dependencies.get(name, ['None']))}\n"
                 "Replaces : None\nConflicts With : None\n\n"
                 for name in args[2:]
@@ -255,6 +258,36 @@ class PinPlanTests(unittest.TestCase):
         audit = self.plan()
         self.assertEqual(audit.report["errors"], [])
         self.assertIn("simdutf", audit.report["pin_plan"]["pins"])
+
+    def test_unversioned_ffmpeg_dependency_cannot_lose_its_audio_library_abi(self):
+        self.ignores = "ffmpeg"
+        self.available = "0.56.3-1"
+        self.fixture.packages.update({"ffmpeg": "9.0.2-2", "sndio": "1.10-1"})
+        self.fixture.dependencies["ffmpeg"] = ["sndio"]
+        self.fixture.provides["sndio"] = ["libsndio.so=7-64"]
+        self.available_provides["sndio"] = ["libsndio.so=9-64"]
+        self.responses = [
+            (0, "sndio 1.11-1\ntailscale 2-1\n", ""),
+            (0, "tailscale 2-1\n", ""),
+        ]
+        plan = self.plan().report["pin_plan"]
+        self.assertEqual(plan["targets"], {"tailscale": "2-1"})
+        self.assertIn("shared-object ABI", plan["pins"]["sndio"]["reason"])
+        self.assertEqual(plan["pins"]["ffmpeg"]["reason"], "user IgnorePkg")
+
+    def test_soname_guard_covers_transitive_dependencies_and_missing_metadata(self):
+        self.fixture.packages.update({"helper": "1-1", "library": "1-1"})
+        self.fixture.dependencies.update({"hyprland": ["helper"], "helper": ["library"]})
+        self.fixture.provides["library"] = ["libhelper.so=1-64"]
+        self.available_provides["library"] = ["libhelper.so=2-64"]
+        self.responses = [
+            (0, "library 2-1\ntailscale 2-1\n", ""),
+            (0, "tailscale 2-1\n", ""),
+        ]
+        audit = self.plan()
+        self.assertEqual(audit.report["errors"], [])
+        self.assertIn("library", audit.report["pin_plan"]["pins"])
+        self.assertEqual(audit.report["pin_plan"]["targets"], {"tailscale": "2-1"})
 
     def test_unknown_or_unrelated_solver_errors_are_not_hidden_by_freezing_more_packages(self):
         for output in (
@@ -599,6 +632,33 @@ class PacmanPinIntegrationTests(unittest.TestCase):
         self.assertEqual(set(plan["pins"]), {"hyprland", "display-lib", "editor"})
         self.assertEqual(plan["targets"], {"tailscale": "2-1"})
         self.assertGreaterEqual(len(plan["attempts"]), 3)
+
+    def test_real_solver_cannot_silently_upgrade_sndio_beneath_pinned_ffmpeg(self):
+        (self.repo / "src/shared/update-policy/critical-packages.txt").write_text("hyprland\nffmpeg\n")
+        self.inventory(
+            {"hyprland": ("0.56.2-1", [], []),
+             "ffmpeg": ("9.0.2-2", ["sndio"], []),
+             "sndio": ("1.10-1", [], ["libsndio.so=7-64"]),
+             "tailscale": ("1-1", [], [])},
+            {"hyprland": ("0.57.0-1", [], []),
+             "ffmpeg": ("9.1-1", ["sndio"], []),
+             "sndio": ("1.11-1", [], ["libsndio.so=9-64"]),
+             "tailscale": ("2-1", [], [])},
+        )
+        plan = self.plan()
+        self.assertEqual(set(plan["pins"]), {"hyprland", "ffmpeg", "sndio"})
+        self.assertEqual(plan["targets"], {"tailscale": "2-1"})
+        self.assertEqual(len(plan["attempts"]), 2)
+
+    def test_same_soname_dependency_updates_are_not_indiscriminately_frozen(self):
+        (self.repo / "src/shared/update-policy/critical-packages.txt").write_text("hyprland\nffmpeg\n")
+        self.inventory(
+            {"hyprland": ("0.56.2-1", [], []), "ffmpeg": ("9.0.2-2", ["sndio"], []),
+             "sndio": ("1.10-1", [], ["libsndio.so=7-64"])},
+            {"hyprland": ("0.57.0-1", [], []), "ffmpeg": ("9.1-1", ["sndio"], []),
+             "sndio": ("1.10-2", [], ["libsndio.so=7-64"])},
+        )
+        self.assertEqual(self.plan()["targets"], {"sndio": "1.10-2"})
 
     def test_a_repository_replacement_must_not_remove_a_protected_package(self):
         self.inventory(

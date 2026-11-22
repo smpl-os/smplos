@@ -1399,6 +1399,19 @@ compositor versions remain blocking errors; packages are never forcibly
 removed or downgraded to make a plan pass. Moving an older compositor to a
 newly approved series is allowed when that series is available.
 
+Plain package-name dependencies do not describe binary compatibility. The
+planner also compares installed and candidate versioned shared-library
+`Provides` across the transitive dependencies of held packages. If a provider
+drops an advertised SONAME, it is retained and the complete transaction is
+resolved again, even when pacman's ordinary dependency solver accepts it.
+For example, pinned FFmpeg with an unversioned `sndio` dependency must not
+receive an update replacing `libsndio.so=7-64` with `libsndio.so=9-64`.
+Same-SONAME upgrades remain eligible. This guard relies on package ABI metadata;
+it is not a guarantee about unadvertised ABI changes or application behavior.
+Core/final verification additionally checks FFmpeg and FFprobe linkage and
+runs their `-version` entry points when FFmpeg is installed, preserving the
+actual loader error in the report rather than reporting only installed files.
+
 Each run saves `<log>.pins.json` with the original package inventory, source and
 policy identity, solver attempts, retained versions/reasons, eligible targets and
 replacement removals. Effective `pacman-conf` output (including resolved

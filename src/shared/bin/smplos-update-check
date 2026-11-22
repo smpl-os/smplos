@@ -51,6 +51,7 @@ CORE_BINARIES = {
     "networkmanager": ("usr/bin/NetworkManager",),
     "polkit": ("usr/lib/polkit-1/polkitd",),
     "pipewire": ("usr/bin/pipewire",),
+    "ffmpeg": ("usr/bin/ffmpeg", "usr/bin/ffprobe"),
     "yay": ("usr/bin/yay",),
     "yay-bin": ("usr/bin/yay",),
     "yay-git": ("usr/bin/yay",),
@@ -391,6 +392,16 @@ class Audit:
             if package in self.report["packages"]:
                 for path in paths:
                     self.linkage(self.root / path)
+        if "ffmpeg" in self.report["packages"]:
+            self.report["media_runtime"] = {}
+            for name in ("ffmpeg", "ffprobe"):
+                result = self.command(self.root / "usr/bin" / name, "-version")
+                if (result is None or result.returncode
+                        or not result.stdout.startswith(f"{name} version ")):
+                    detail = (result.stderr + result.stdout).strip() if result else "command unavailable"
+                    self.error(f"{name} cannot start: {detail}")
+                else:
+                    self.report["media_runtime"][name] = result.stdout.splitlines()[0]
         if {"yay", "yay-bin", "yay-git"} & self.report["packages"].keys():
             result = self.command(self.root / "usr/bin/yay", "-Q", "pacman")
             if result is None or result.returncode or not result.stdout.startswith("pacman "):
