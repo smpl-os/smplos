@@ -51,6 +51,7 @@ CORE_BINARIES = {
     "networkmanager": ("usr/bin/NetworkManager",),
     "polkit": ("usr/lib/polkit-1/polkitd",),
     "pipewire": ("usr/bin/pipewire",),
+    "ffmpeg": ("usr/bin/ffmpeg", "usr/bin/ffprobe"),
     "yay": ("usr/bin/yay",),
     "yay-bin": ("usr/bin/yay",),
     "yay-git": ("usr/bin/yay",),
@@ -401,6 +402,16 @@ class Audit:
             if package in self.report["packages"]:
                 for path in paths:
                     self.linkage(self.root / path)
+        if "ffmpeg" in self.report["packages"]:
+            self.report["media_runtime"] = {}
+            for name in ("ffmpeg", "ffprobe"):
+                result = self.command(self.root / "usr/bin" / name, "-version")
+                if (result is None or result.returncode
+                        or not result.stdout.startswith(f"{name} version ")):
+                    detail = (result.stderr + result.stdout).strip() if result else "command unavailable"
+                    self.error(f"{name} cannot start: {detail}")
+                else:
+                    self.report["media_runtime"][name] = result.stdout.splitlines()[0]
         if {"yay", "yay-bin", "yay-git"} & self.report["packages"].keys():
             result = self.command(self.root / "usr/bin/yay", "-Q", "pacman")
             if result is None or result.returncode or not result.stdout.startswith("pacman "):
@@ -832,6 +843,30 @@ class Audit:
                         return
                     plan["targets"][name] = version
                 plan["removals"] = self.planned_removals(plan["targets"])
+                # Plain package-name dependencies do not constrain shared-library ABI.
+                # Keep advertised SONAMEs of providers beneath a held consumer.
+                required = installed_closure(records, pins)
+                abi_holds = {}
+                for name in required.intersection(plan["targets"]):
+                    installed_abis = {value for value in records[name]["Provides"]
+                                      if re.fullmatch(r".+\.so=[^=]+", value)}
+                    if not installed_abis:
+                        continue
+                    metadata = self.planned_metadata[name]
+                    if "Provides" not in metadata:
+                        self.error(f"Cannot inspect shared-library ABI provided by planned package {name}")
+                        return
+                    lost = installed_abis.difference(metadata["Provides"])
+                    if lost:
+                        abi_holds[name] = {
+                            "version": packages[name],
+                            "reason": f"preserves {', '.join(sorted(lost))} for installed dependencies of held packages",
+                        }
+                if abi_holds:
+                    pins.update(abi_holds)
+                    plan["targets"] = {}
+                    plan["removals"] = {}
+                    continue
                 blocked = {name for name in plan["targets"] if self.ignored_candidate(name)}
                 for name, metadata in self.planned_metadata.items():
                     if any(re.split(r"[<>=]", value, maxsplit=1)[0] in pins and

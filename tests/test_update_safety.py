@@ -929,6 +929,34 @@ class InstalledStateTests(unittest.TestCase):
         self.assertIn("pacman", checked)
         self.assertIn("extra-runtime-lib", checked)
 
+    def test_ffmpeg_and_ffprobe_must_actually_start_not_merely_exist(self):
+        self.packages["ffmpeg"] = "9.0.2-2"
+        for name in ("ffmpeg", "ffprobe"):
+            self.write(self.root / "usr/bin" / name, b"\x7fELF" + name.encode())
+        original = self.runner
+
+        def runtime(*args):
+            if len(args) == 2 and args[1] == "-version":
+                name = Path(args[0]).name
+                if broken:
+                    return subprocess.CompletedProcess(
+                        args, 127, "", f"{name}: error while loading shared libraries: libsndio.so.7")
+                return subprocess.CompletedProcess(args, 0, f"{name} version 9.0.2\n", "")
+            return original(*args)
+
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                audit = CHECK.Audit(self.home, self.repo, self.root, runtime)
+                audit.snapshot()
+                audit.core_runtime()
+                if broken:
+                    self.assertIn("ffmpeg cannot start", "\n".join(audit.report["errors"]))
+                    self.assertIn("ffprobe cannot start", "\n".join(audit.report["errors"]))
+                    self.assertIn("libsndio.so.7", "\n".join(audit.report["errors"]))
+                else:
+                    self.assertEqual(audit.report["errors"], [])
+                    self.assertEqual(set(audit.report["media_runtime"]), {"ffmpeg", "ffprobe"})
+
     def test_delivered_optional_binaries_are_receipted_and_linkage_checked(self):
         binary = self.root / "usr/local/bin/xrctl"
         self.write(binary, b"\x7fELFxrctl")
