@@ -45,13 +45,46 @@ smplos_remove_retired_orphan() {
     echo "  Removed $pkg"
 }
 
-# smplos_pkgbuild_install DIR [PACMAN_FLAGS...]: package a scratch copy as the
-# invoking user, then `sudo pacman -U` the package. Non-zero on any failure
-# (offline, build error); the installed package, if any, is left as it was.
+# smplos_pkgbuild_install DIR [PACMAN_FLAGS...]: during Update OS, install only
+# an exact repository/prebuilt package with a verified checksum. Manual callers
+# without the prebuilt-only policy may still package a scratch copy.
 smplos_pkgbuild_install() {
-    local dir="$1" build pkg rc=1
+    local dir="$1" build pkg rc=1 name version expected metadata archive
+    local package_name repository_version expected_checksum actual_checksum
     shift
     [[ -f "$dir/PKGBUILD" ]] || { echo "  $dir/PKGBUILD not found"; return 1; }
+    if [[ "${SMPLOS_UPDATE_BUILD_POLICY:-}" == prebuilt-only ]]; then
+        name=$(sed -n 's/^pkgname=\([^[:space:]]*\)$/\1/p' "$dir/PKGBUILD")
+        expected=$(smplos_pkgbuild_version "$dir") || return 1
+        [[ "$name" =~ ^[A-Za-z0-9@._+-]+$ ]] || return 1
+        package_name="$name"
+        if metadata=$(pacman -Si "$package_name" 2>/dev/null); then
+            repository_version=$(sed -n 's/^Version[[:space:]]*:[[:space:]]*//p' "$metadata" | head -n1)
+            if [[ "$repository_version" == "$expected" ]]; then
+                sudo pacman -S --needed --noconfirm "$package_name" &&
+                    [[ "$(smplos_pkg_version "$package_name")" == "$expected" ]] && return 0
+                return 1
+            fi
+        fi
+        archive=$(find "$dir" -maxdepth 1 -type f \
+            -name "$package_name-*.pkg.tar.*" ! -name '*-debug-*' -print -quit)
+        if [[ -n "$archive" && -f "$archive.sha256" ]]; then
+            expected_checksum=$(awk 'NR == 1 {print $1}' "$archive.sha256")
+            actual_checksum=$(sha256sum "$archive" | awk '{print $1}')
+            [[ "$expected_checksum" == "$actual_checksum" ]] || {
+                echo "  ERROR: prebuilt package checksum failed: $archive" >&2
+                return 1
+            }
+            metadata=$(pacman -Qp "$archive") || return 1
+            read -r name version <<< "$metadata"
+            if [[ "$name" == "$package_name" && "$version" == "$expected" ]]; then
+                sudo pacman -U --noconfirm "$@" "$archive" || return 1
+                return 0
+            fi
+        fi
+        echo "  Deferred: $package_name has no verified prebuilt artifact; Update OS will not run makepkg." >&2
+        return 75
+    fi
     if [[ $EUID -eq 0 ]]; then
         echo "  makepkg can't run as root; run smplos-migrate as your user"
         return 1

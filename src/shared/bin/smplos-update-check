@@ -34,7 +34,7 @@ STACK = re.compile(
     r"libdrm|wayland|libxkbcommon.*|qt6-.*|gtk[34]|glib2|webkit2gtk.*|"
     r"nemo-smpl|control-surface|bash|coreutils|sudo|polkit.*|pam|"
     r"python|curl|git|gnupg|ca-certificates.*|yay(?:-bin|-git)?|flatpak|"
-    r"greetd.*|plymouth|dbus.*|networkmanager|pipewire.*|wireplumber|brave-bin)$"
+    r"greetd.*|plymouth|dbus.*|networkmanager|pipewire.*|wireplumber|obs-studio|ffmpeg|brave-bin)$"
 )
 KERNELS = {"linux", "linux-lts", "linux-zen", "linux-hardened", "linux-surface"}
 RELEASE_COMPONENTS = {"smpl-apps", "st-smpl", "nemo-smpl", "micro-smpl", "control-surface"}
@@ -544,7 +544,7 @@ class Audit:
         if comparison is None or comparison.returncode or comparison.stdout.strip() not in ("0", "1"):
             self.error(f"{component}: installed {installed} did not reach release target {result['target']}")
 
-    def aur_policy(self):
+    def aur_policy(self, records=None):
         foreign_result = self.command("pacman", "-Qmq")
         if foreign_result is None:
             return
@@ -557,7 +557,20 @@ class Audit:
         if not foreign <= packages.keys():
             self.error("Foreign package inventory differs from the installed package inventory")
             return
-        roots = {name for name in packages if STACK.fullmatch(name) and name not in OPTIONAL_PACKAGES}
+        critical_patterns = []
+        critical_file = self.repo / "src/shared/update-policy/critical-packages.txt"
+        if critical_file.is_file():
+            critical_patterns = [
+                line.split("#", 1)[0].strip() for line in critical_file.read_text().splitlines()
+                if line.split("#", 1)[0].strip()
+            ]
+        roots = {
+            name for name in packages
+            if name not in OPTIONAL_PACKAGES and (
+                STACK.fullmatch(name)
+                or any(fnmatch.fnmatchcase(name, pattern) for pattern in critical_patterns)
+            )
+        }
         public_libraries = {}
 
         def inventory_files(names):
@@ -575,14 +588,15 @@ class Audit:
                 library = re.fullmatch(r"/usr/lib(?:32|64)?/([^/]+\.so)(?:\.[^/]*)?", filename)
                 if library:
                     public_libraries.setdefault(library[1], set()).add(name)
-                if name in foreign and (library or re.match(
-                        r"/usr/(?:lib/modules/|src/[^/]+/dkms\.conf$)", filename)):
+                if name in foreign and re.match(
+                        r"/usr/(?:lib/modules/|src/[^/]+/dkms\.conf$)", filename):
                     roots.add(name)
             return True
 
         if not inventory_files(foreign):
             return
-        records = self.dependency_metadata()
+        if records is None:
+            records = self.dependency_metadata()
         if records is None:
             return
         providers = {}
@@ -622,12 +636,52 @@ class Audit:
         managed = {"nemo-smpl", "control-surface"}
         app_only = {"grafium-bin"}
         excluded = managed | app_only
-        self.report["aur_policy"] = {
-            "required": sorted((foreign & closure) - excluded),
+        required = sorted((foreign & closure) - excluded)
+        policy = {
+            "required": required,
             "optional": sorted(foreign - closure - excluded),
             "managed_releases": sorted(foreign & managed),
             "app_updates_only": sorted(foreign & app_only),
             "required_closure": sorted(closure),
+            "deferred_prebuilt_only": required,
+        }
+        self.report["aur_policy"] = policy
+        return policy
+
+    def deferred_aur_pins(self, records, policy):
+        """Pin AUR providers and their installed consumers as one ABI unit."""
+        if not policy:
+            return {}
+        foreign = set(policy["deferred_prebuilt_only"])
+        if not foreign:
+            return {}
+        affected, pending = set(foreign), list(foreign)
+        while pending:
+            provider = pending.pop()
+            offered = {
+                re.split(r"[<>=]", value, maxsplit=1)[0]
+                for value in (provider, *records[provider].get("Provides", []))
+                if value != "None"
+            }
+            for name, record in records.items():
+                if name in affected:
+                    continue
+                if any(
+                    re.split(r"[<>=]", dependency, maxsplit=1)[0] in offered
+                    for dependency in record["Depends On"] if dependency != "None"
+                ):
+                    affected.add(name)
+                    pending.append(name)
+        return {
+            name: {
+                "version": self.report["packages"][name],
+                "reason": (
+                    "prebuilt-only deferred AUR provider"
+                    if name in foreign else
+                    "preserves the installed dependency closure of deferred AUR provider(s)"
+                ),
+            }
+            for name in sorted(affected)
         }
 
     def dependency_metadata(self):
@@ -788,6 +842,11 @@ class Audit:
         if records is None:
             return
         pins = self.configured_pins(records)
+        aur_policy = self.aur_policy(records)
+        if aur_policy is None:
+            return
+        for name, pin in self.deferred_aur_pins(records, aur_policy).items():
+            pins.setdefault(name, pin)
         plan = self.report["pin_plan"] = {
             "policy": self.pin_policy(), "pins": pins, "targets": {}, "removals": {}, "attempts": [],
             "inputs": inputs,

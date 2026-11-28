@@ -15,8 +15,11 @@ if [[ "$installed" == "$required" ]]; then
     exit 0
 fi
 smplos_pkgbuild_install "$DIR" --ask 4 || {
+    status=$?
+    echo "  WARNING: Signal notification package has no verified prebuilt artifact; deferred."
+    [[ $status -ne 75 ]] || exit 75
     echo "  ERROR: Signal notification package installation failed; retry Update OS."
-    exit 1
+    exit "$status"
 }
 [[ "$(smplos_pkg_version dunst-smplos)" == "$required" ]] || {
     echo "  ERROR: Signal notification package revision was not installed."

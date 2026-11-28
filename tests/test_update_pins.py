@@ -131,6 +131,29 @@ class PinPlanTests(unittest.TestCase):
                 (self.policy / "critical-bundle.conf").write_text(policy)
                 self.assertTrue(self.plan().report["errors"])
 
+    def test_deferred_aur_provider_pins_repository_consumers_atomically(self):
+        self.fixture.foreign = {"lib32-tesseract"}
+        self.fixture.packages.update({
+            "lib32-tesseract": "5.5.5-1",
+            "obs-studio": "32.0-1",
+            "recording-app": "1.0-1",
+        })
+        self.fixture.provides["lib32-tesseract"] = ["libtesseract.so=5-32"]
+        self.fixture.foreign_files["lib32-tesseract"] = [
+            "/usr/lib32/libtesseract.so.5",
+        ]
+        self.fixture.dependencies["obs-studio"] = ["libtesseract.so=5-32"]
+        self.fixture.dependencies["recording-app"] = ["obs-studio"]
+        self.available = "0.56.3-1"
+        audit = self.plan()
+        self.assertEqual(audit.report["errors"], [])
+        pins = audit.report["pin_plan"]["pins"]
+        self.assertTrue(
+            {"lib32-tesseract", "obs-studio", "recording-app"} <= pins.keys()
+        )
+        self.assertEqual(audit.report["pin_plan"]["targets"], {"tailscale": "2-1"})
+        self.assertIn("lib32-tesseract", ",".join(self.previews[0][-2:]))
+
     def test_advancing_the_approved_series_releases_pins_and_allows_the_validated_upgrade(self):
         (self.policy / "critical-bundle.conf").write_text('HYPRLAND_SERIES="0.57"\n')
         self.responses = [(0, "hyprland 0.57.0-1\ntailscale 2-1\n", "")]

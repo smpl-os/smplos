@@ -186,6 +186,27 @@ esac
         self.assertNotIn("build()", RECIPE.read_text())
         self.assertNotIn("makedepends=", RECIPE.read_text())
 
+    def test_update_prebuilt_policy_defers_without_makepkg(self):
+        self.mock("pacman", """echo "pacman $*" >> "$CALLS"
+case "$1" in
+    -Si|-Qp) exit 1 ;;
+    *) exit 99 ;;
+esac
+""")
+        recipe = self.base / "local-package"
+        recipe.mkdir()
+        (recipe / "PKGBUILD").write_text("pkgname=lib32-tesseract\npkgver=5.5.5\npkgrel=1\n")
+        result = subprocess.run(
+            ["bash", "-c",
+             'source "$1"; smplos_pkgbuild_install "$2" --noconfirm',
+             "fixture", str(ROOT / "src/shared/lib/smplos-pkgbuild.sh"), str(recipe)],
+            env={**self.env, "SMPLOS_UPDATE_BUILD_POLICY": "prebuilt-only"},
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 75, result.stdout + result.stderr)
+        self.assertNotIn("makepkg", self.calls.read_text())
+        self.assertIn("will not run makepkg", result.stderr)
+
     def test_os_owned_update_builds_do_not_bypass_pgp_source_verification(self):
         sources = [*BIN.iterdir(), *(ROOT / "src/shared/lib").glob("*.sh"),
                    *(ROOT / "migrations").glob("*.sh")]

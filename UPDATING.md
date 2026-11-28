@@ -18,13 +18,15 @@ smplOS uses a **git-based update system**. The repo is cloned to
    When Arch moves beyond the approved Hyprland series, retains the installed
    desktop/graphics/capture stack and dependency-linked packages, updating the
    remaining compatible packages in one transaction.
-5. Enrolls compatible Yay and updates required foreign drivers, public shared
-   libraries and transitive dependencies of the core stack.
+5. Classifies foreign drivers and shared providers without network or source
+   compilation. A missing prebuilt artifact pins the provider and every
+   installed consumer as one ABI closure; unrelated repository updates continue.
 6. Delivers core native releases (smpl-apps, st, Nemo, micro and control-surface), deploys essential
    desktop configs/themes and core migrations, reconciles services and checks
    that the EWW bar is open. Persists a verified core checkpoint.
 7. Attempts ordinary application configs/integrations and optional migrations,
-   ordinary AUR apps, and user/system Flatpak apps/runtimes.
+   plus user/system Flatpak apps/runtimes. Foreign applications are explicit
+   prebuilt-only and are never compiled by Update OS.
 8. Verifies the core again and writes a local installed-state report. Required
    success records the OS version; optional failures produce **Update complete
    with warnings**, not **Update incomplete**.
@@ -214,7 +216,7 @@ again before success is recorded, and final verification independently compares
 installed package versions against captured targets. A stale marker or a zero
 installer exit code alone is not success. Failed/incomplete releases remain
 explicitly retryable; healthy newer installed versions are never downgraded.
-Yay does not independently replace the release-managed control-surface package.
+No AUR helper independently replaces release-managed packages.
 
 ### Standard GTK defaults and missing-icon repair
 
@@ -1402,9 +1404,12 @@ policy identity, solver attempts, retained versions/reasons, eligible targets an
 replacement removals. Effective `pacman-conf` output (including resolved
 Includes), configured sync database contents, `local/ALPM_DB_VERSION` and every
 installed package's `local/*/desc` are fingerprinted before and after planning.
-The same expanded pins reach the official and AUR upgrade stages; the baseline
-bundle must not explicitly reinstall pinned packages. A temporary per-run pacman
-wrapper also guards later native-package, Yay and makepkg dependency installations:
+The same expanded pins cover all official and verified-release upgrade stages;
+the baseline bundle must not explicitly reinstall pinned packages. Before the
+base transaction, foreign providers required by the core stack are retained and
+their reverse dependency closure is added to the pins. This prevents an official
+consumer from moving ahead of an unavailable local/32-bit/AUR provider. A
+temporary per-run pacman wrapper guards later verified native-package installs:
 it previews each mutation, applies the pins, and refuses operations that would
 change/remove protected packages. The wrapper is deleted when the run exits;
 each guarded transaction also uses a temporary abort-on-change package hook,
@@ -1470,9 +1475,9 @@ upgrade succeeded.
    policy, dependency-aware planning and isolated real-pacman resolution)
 5. Push to `main`
 
-Users get: refreshed updater → complete base upgrade → required AUR dependencies
-→ core native/config/migration delivery → core verification → optional apps
-→ final verification → reboot reminder.
+Users get: refreshed updater → complete base upgrade with coherent foreign
+provider pins → core native/config/migration delivery → core verification →
+optional apps/Flatpaks → final verification → reboot reminder.
 
 ### Important: manual `pacman -Syu`
 
@@ -1521,8 +1526,8 @@ When a user clicks "Update OS" in app-center or runs `smplos-update --mode full`
   ✓ st-smpl: up to date (v1.0.9)
   ✓ nemo-smpl: up to date (v1.4.2)
 
-── AUR ──
-  [Yay output]
+── Prebuilt-only foreign package policy ──
+  WARNING (deferred): no verified lib32-tesseract artifact; retaining its consumer closure
 
 ── Flatpak ──
   [flatpak output]
@@ -1564,8 +1569,7 @@ The supported entrypoint is `smplos-update` as the desktop user, without
 before the terminal waits or closes. It never stores the password or creates
 a passwordless sudoers rule.
 
-Subsequent elevation uses `sudo -n`; Yay also receives explicit noninteractive
-sudo flags instead of starting its own credential loop. User Flatpak apps and
+Subsequent elevation uses `sudo -n`. User Flatpak apps and
 runtimes update as the user; system Flatpaks update through the same cached sudo
 authorization, not a separate Polkit password dialog. If authorization expires
 or is revoked, the affected operation fails visibly rather than asking for the
@@ -1577,7 +1581,7 @@ remain blocking; an optional operation never silently reauthenticates.
 `~/.local/state/smplos/update/` contains each update's transcript,
 `*.before.json`, `*.aur.json` (foreign-package priority inventory),
 `*.apps.json` (core native outcomes), `*.core.json` (core checkpoint),
-`*.brave.json`, `*.after.json`, and an
+`*.after.json`, and an
 atomically published `status` file.
 The status records the stage and complete/complete-with-warnings/failed/interrupted
 state, `core_verified`, and the count of coordinator `optional_phase_warnings`.
@@ -1595,7 +1599,7 @@ The final report covers the whole upgrade, not just the bar:
   target. An unchanged version can legitimately mean already current. A
   pending package or failed repository comparison makes verification fail.
 - **Stability and update-critical packages:** kernels, firmware, GPU/compositor
-  libraries, systemd/login, authentication, networking, Pacman/Yay, Python,
+  libraries, systemd/login, authentication, networking, Pacman, Python,
   Git/Curl, GTK/Qt/WebKit and audio. The audit also discovers package owners
   of the actual shared libraries resolved by the core apps/update tools,
   checks those packages' file presence and records their installed versions.
@@ -1605,14 +1609,11 @@ The final report covers the whole upgrade, not just the bar:
   because an old marker still exists. Same-version repairs are `updated`.
   Native checksums, executability and runtime library resolution are verified;
   the installed version must independently satisfy this run's release target.
-- **Brave:** Update OS captures the stable `brave-bin` AUR target before the
-  optional AUR transaction in `*.brave.json`. The final check requires the installed
-  package to be **equal to or newer than that recorded target**, using Arch's
-  version comparison including package release numbers. An older/missing
-  package, failed target lookup or unreadable record produces an optional
-  failure, not a core update failure. Its package-owned browser ELF, shared libraries and actual
-  `--version` output are also checked against the installed package version,
-  so a new package record with an old browser binary does not pass.
+- **Foreign packages:** required AUR/local providers and their installed
+  consumers remain pinned together when no verified binary exists. Arbitrary
+  foreign applications are reported as deferred and are not sent to an AUR
+  helper. Brave is no longer automatically targeted by Update OS; explicit
+  application updates belong to a verified release/App Center path.
 - **Managed files:** scripts, shared helpers, desktop fragments, stock themes
   and matching personal theme overrides, and installed-compositor configuration
   are compared with fetched source. Obsolete managed theme entries fail verification.
@@ -1681,62 +1682,38 @@ failures, and `0` otherwise. The coordinator recognizes `2` as warning-only;
 do not treat it as a successful all-apps audit. `--core-only` skips optional apps
 for the intermediate checkpoint.
 
-For Brave, also add `--brave-report /path/to/that-update.log.brave.json`.
-`brave` and `brave_runtime` in the final JSON record the target comparison and
-actual browser version. The browser and its profiles are not closed, reset or
-replaced by diagnostics; restart Brave yourself to use an updated binary in
-already-open windows. Apps-only mode does not upgrade AUR host packages:
-use Update OS for Brave.
+The legacy Brave report option remains for explicit diagnostics but normal
+Update OS no longer creates an automatic Brave target or AUR transaction.
 
-### AUR helper: prebuilt Yay, not Paru rebuilds
+### Foreign packages: explicit prebuilt delivery only
 
-Update OS uses Yay and removes the old Paru rebuild hook **before** the base
-transaction. After validating the supported base version, old Paru packages
-are removed before upgrading pacman/libalpm: otherwise their old, exact
-libalpm dependency can block the base transaction itself. Removal is
-nonrecursive; unrelated dependencies and both helpers' user configuration and
-caches are preserved. A removal failure stops the base upgrade.
+Update OS removes an obsolete Paru package before the base transaction when
+its libalpm dependency could block pacman. It does **not** enroll Yay or invoke
+any AUR helper. Routine updates never run `yay` or `makepkg`, in either core or
+optional migrations.
 
-After the base upgrade, `smplos-ensure-yay` installs/repairs the helper and
-verifies both `--version` and a real `-Q pacman` database query. If a later
-required step fails, the update is incomplete and must be retried; Paru is not
-restored or rebuilt as a fallback. Ordinary AUR app failures are optional.
+`smplos-update-check --classify-aur --output PATH` classifies the installed
+inventory without network access. A foreign package is required only when a
+managed stack package reaches it through the installed dependency/provider
+closure, or when it owns a kernel driver. Arbitrary shared libraries merely
+present on disk are not automatically essential. Private browser/editor
+libraries and debug trees remain optional.
 
-`smplos-update-check --classify-aur --output PATH` classifies the local installed
-inventory without network access. Core stack roots, public shared libraries,
-kernel modules/DKMS sources and their transitive package/provider dependencies
-are required; ordinary foreign apps are optional. Private browser/editor
-libraries and debug source trees do not make those apps core. Independently
-managed Nemo/EWW/control-surface packages are excluded from Yay transactions. Grafium is
-separately recorded under `app_updates_only` and excluded from both OS AUR groups.
-Incomplete
-or unresolved dependency metadata fails classification explicitly, never
-silently treating unknown packages as optional. Core and optional Yay invocations
-exclude the opposite group; `critical-packages.txt` remains the existing
-compositor hold policy, not a severity manifest.
+The pin planner runs this classification before the base transaction. For each
+required foreign provider with no verified prebuilt delivery, it pins that
+provider and the complete installed reverse-consumer closure. Thus a repository
+consumer cannot move to a new SONAME while an old local 32-bit provider remains.
+Unrelated repository packages still update. Verified smpl-apps, Nemo and
+control-surface releases use their dedicated release paths; Grafium remains an
+independent App Center concern.
 
-If a configured package repository supplies `yay`, enrollment uses pacman to
-install it. Stock Arch's official repositories do not supply Yay, so smplOS
-also ships a pinned `yay-bin` recipe. It downloads the upstream precompiled
-13.0.1 release, validates its SHA256, and packages it for `pacman -U`.
-There is **no Go or Rust compilation** on the target machine; the local
-`makepkg` step only assembles the binary package. Existing usable, sufficiently
-new `yay-bin` installations are reused, and repairs never downgrade a newer
-installed binary package to an older pinned release.
-
-Fresh ISOs package that same recipe into their offline mirror, so installation
-still needs no internet. Legacy `rebuild-paru` is an explicit no-op in case an
-old hook invokes it during enrollment; `heal-paru` reports that it is retired
-instead of rebuilding anything. Neither command is an alias for Yay.
-
-Yay still needs usable pacman/libalpm APIs; changing helpers is not a guarantee
-against every future ABI change. Failed binary/runtime checks stop AUR work
-and remain in the overall update status. The AUR transaction disables Yay's
-own sudo loop (`--sudoloop=false`) and uses the update's cached, noninteractive
-sudo context. Native App Center/Settings must also be delivered from
-**smpl-apps v0.8.29** or newer, with their Yay callers, before the migration
-is considered complete. Subsequent updates follow the latest published
-smpl-apps and matching keypad/mouse release together.
+Configured repository binaries and exact-version package archives already in
+the source delivery are installable by the prebuilt-only migration helper.
+Absent either, the migration returns a nonfatal defer and leaves no completion
+marker. Ordinary foreign applications are reported as deferred and require an
+explicit, separately reviewed prebuilt delivery. Incomplete dependency metadata
+still blocks the plan rather than silently assigning packages to the optional
+group.
 
 ### Bringing older fleet machines onto this updater
 
@@ -1807,7 +1784,7 @@ Update OS repeats the complete script/helper verification gate before package
 work. A missing, stale or nonexecutable managed command stops the update.
 
 After a full update, retain its transcript, `*.before.json`, `*.after.json`,
-`*.apps.json`, `*.brave.json`, `*.bootstrap.json` and `status` under
+`*.apps.json` and `status` under
 `~/.local/state/smplos/update/`. Repair reported kernel/initramfs errors before
 rebooting. This is not transactional rollback or a guarantee against interruption
 during package writes.

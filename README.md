@@ -903,9 +903,9 @@ A full update runs through these stages:
 
 1. **Bootstrap** — check external power, authenticate once, safely fast-forward upstream source, refresh and verify all updater commands/helpers.
 2. **Pacman** — complete the official base upgrade, including compositor, libraries and drivers; unsupported stack versions stop the transaction.
-3. **Required AUR** — enroll prebuilt Yay, then update foreign drivers, public shared libraries and dependencies of the core stack.
+3. **Foreign-package policy** — required local/AUR providers and every installed consumer are retained together when no verified binary exists; Update OS never invokes Yay or makepkg.
 4. **Core desktop** — deliver smpl-apps, st, Nemo and micro; deploy essential configs/themes and core migrations, then verify the core before ordinary apps run.
-5. **Optional apps** — attempt application configs/integrations, optional migrations, ordinary AUR apps and user/system Flatpaks.
+5. **Optional apps** — attempt application configs/integrations and prebuilt-only optional migrations, plus user/system Flatpaks.
 6. **Final verification** — check core integrity again, save local reports, and publish the OS version when required work succeeds.
 
 Ordinary app failures do not prevent core delivery or OS version completion.
@@ -943,7 +943,9 @@ See [legacy handoff, compatibility limits and diagnostic reports](UPDATING.md#br
 | Themes | Reapplied automatically | ✅ |
 | OS version | Bumped from `src/VERSION` | ✅ |
 | Forked apps (start-menu, st, nemo, etc.) | Downloaded from GitHub releases | ✅ |
-| System packages (pacman/AUR/Flatpak) | Standard package manager updates | ✅ |
+| System packages (pacman) | Dependency-planned repository upgrades | ✅ |
+| Foreign/AUR packages | Explicit verified prebuilt delivery only; otherwise retained/deferred | Manual |
+| Flatpak apps/runtimes | Standard Flatpak updates | ✅ |
 | Breaking config changes | One-shot migrations in `migrations/` | ✅ |
 | OS-owned EWW/Hyprland configs | Synced on every normal OS update | ✅ |
 | User-owned configs (including idle preferences) | Preserved; focused migrations for known syntax changes | ✅ |

@@ -635,9 +635,11 @@ run_migrations() {
         #      in the right context.
         # Migrations that legitimately need root should `sudo` internally.
         if [[ $EUID -eq 0 && -n "${SMPLOS_INVOKER_USER:-}" ]]; then
-            runuser -u "$SMPLOS_INVOKER_USER" -- env SMPLOS_PATH="$SMPLOS_PATH" smplos-migrate --phase "${1:-all}"
+            runuser -u "$SMPLOS_INVOKER_USER" -- env SMPLOS_PATH="$SMPLOS_PATH" \
+                SMPLOS_UPDATE_BUILD_POLICY=prebuilt-only smplos-migrate --phase "${1:-all}"
         else
-            SMPLOS_PATH="$SMPLOS_PATH" smplos-migrate --phase "${1:-all}"
+            SMPLOS_PATH="$SMPLOS_PATH" SMPLOS_UPDATE_BUILD_POLICY=prebuilt-only \
+                smplos-migrate --phase "${1:-all}"
         fi
     fi
 }

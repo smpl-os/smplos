@@ -10,8 +10,11 @@ source "$REPO/src/shared/lib/smplos-pkgbuild.sh" || exit 1
 required=$(smplos_pkgbuild_version "$DIR") || exit 1
 if [[ "$(smplos_pkg_version dunst-smplos)" != "$required" ]]; then
     smplos_pkgbuild_install "$DIR" --ask 4 || {
+        status=$?
+        echo "  WARNING: Signal notification dispatcher has no verified prebuilt package; deferred."
+        [[ $status -ne 75 ]] || exit 75
         echo "  ERROR: Signal notification dispatcher repair failed; retry Update OS."
-        exit 1
+        exit "$status"
     }
 fi
 [[ "$(smplos_pkg_version dunst-smplos)" == "$required" ]] || {

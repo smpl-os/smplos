@@ -1279,7 +1279,7 @@ rebuild-app-cache() { :; }
         apps_phase = source.split('# ── Step 4:', 1)[1].split('update_stage desktop', 1)[0].split("\n", 1)[1]
         os_phase = source.split('update_stage desktop', 1)[1].split('update_stage core-verification', 1)[0]
         result = self.shell("""
-UPDATE_MODE=full; NETWORK_OK=1; UPDATE_FAILED=0; SYSTEM_UPGRADED=1
+UPDATE_MODE=full; NETWORK_OK=1; UPDATE_FAILED=0; SYSTEM_UPGRADED=1; AUR_POLICY_READY=1
 LOG_FILE="$HOME/update.log"
 load_critical_packages() { :; }
 update_stage() { :; }

@@ -716,8 +716,8 @@ class InstalledStateTests(unittest.TestCase):
         self.assertEqual(audit.report["errors"], [])
         policy = audit.report["aur_policy"]
         self.assertEqual(policy["required"],
-                         ["support-runtime", "unusual-library", "vendor-render", "wifi-dkms"])
-        self.assertEqual(policy["optional"], ["ordinary-notes"])
+                         ["support-runtime", "vendor-render", "wifi-dkms"])
+        self.assertEqual(policy["optional"], ["ordinary-notes", "unusual-library"])
         self.assertEqual(policy["managed_releases"], ["nemo-smpl"])
         self.assertEqual(policy["app_updates_only"], ["grafium-bin"])
 
@@ -750,10 +750,30 @@ class InstalledStateTests(unittest.TestCase):
         audit.snapshot()
         audit.aur_policy()
         self.assertEqual(audit.report["errors"], [])
-        self.assertEqual(audit.report["aur_policy"]["required"], ["lib32-runtime"])
-        self.assertEqual(audit.report["aur_policy"]["optional"], ["brave-bin", "debug-tool"])
+        self.assertEqual(audit.report["aur_policy"]["required"], [])
+        self.assertEqual(audit.report["aur_policy"]["optional"],
+                         ["brave-bin", "debug-tool", "lib32-runtime"])
         self.assertIn("system-gl", audit.report["aur_policy"]["required_closure"])
         self.assertIn("libgcc", audit.report["aur_policy"]["required_closure"])
+
+    def test_required_aur_library_pins_its_installed_consumer_closure(self):
+        self.foreign = {"lib32-tesseract"}
+        self.packages.update({
+            "lib32-tesseract": "5.5.5-1",
+            "obs-studio": "32.0-1",
+            "recording-app": "1.0-1",
+        })
+        self.provides["lib32-tesseract"] = ["libtesseract.so=5-32"]
+        self.foreign_files["lib32-tesseract"] = ["/usr/lib32/libtesseract.so.5"]
+        self.dependencies["obs-studio"] = ["libtesseract.so=5-32"]
+        self.dependencies["recording-app"] = ["obs-studio"]
+        audit = CHECK.Audit(self.home, self.repo, self.root, self.runner)
+        audit.snapshot()
+        audit.aur_policy()
+        pins = audit.deferred_aur_pins(
+            audit.dependency_metadata(), audit.report["aur_policy"])
+        self.assertEqual(set(pins), {"lib32-tesseract", "obs-studio", "recording-app"})
+        self.assertEqual(pins["lib32-tesseract"]["version"], "5.5.5-1")
 
     def test_conflicting_inventory_and_verification_flags_are_rejected(self):
         for arguments in (
@@ -1113,6 +1133,7 @@ sync_scripts
                 "pacman": """
 case "$*" in
     "-Q mullvad-vpn-bin") exit "${VPN_MISSING:-1}" ;;
+    "-Si mullvad-vpn-bin") exit 1 ;;
     "-Q nvidia-container-toolkit") exit 1 ;;
     "-Q nvidia-open-dkms nvidia-580xx-dkms") exit 0 ;;
     "-S --needed --noconfirm nvidia-container-toolkit") exit 1 ;;
@@ -1132,7 +1153,7 @@ exec "$@"
             for migration, variables, status in (
                 ("20260719-110000-nvidia-container-toolkit.sh", {}, 1),
                 ("20260719-110000-nvidia-container-toolkit.sh", {"GPU_VENDOR": "Intel"}, 0),
-                ("20260805-100200-mullvad-vpn-install.sh", {}, 1),
+                ("20260805-100200-mullvad-vpn-install.sh", {}, 75),
                 ("20260805-100200-mullvad-vpn-install.sh", {"VPN_MISSING": "0"}, 0),
             ):
                 with self.subTest(migration=migration, variables=variables):
@@ -1269,10 +1290,25 @@ while [[ $# -gt 0 ]]; do
             [[ "${WITH_PINS:-0}" == 0 ]] || pins='{"hyprland":{"version":"0.56.2-1","reason":"approved stack"},"aquamarine":{"version":"0.15-1","reason":"ABI dependency"}}'
             [[ "${CUSTOM_HOLD:-0}" == 0 ]] || pins='{"glibc":{"version":"2.42-1","reason":"user IgnorePkg"}}'
             [[ "${HOLD_BRAVE:-0}" == 0 ]] || pins='{"brave-bin":{"version":"1-1","reason":"user IgnorePkg"}}'
-            printf '{"errors":[],"pin_plan":{"pins":%s}}' "$pins" > "$2"
+            aur='[]'
+            [[ "${CORE_AUR:-0}" == 0 ]] ||
+                aur='["lib32-tesseract","test-driver-dkms"]'
+            [[ "$aur" == '[]' ]] ||
+                pins="$(python3 - "$pins" <<'PY'
+import json, sys
+pins = json.loads(sys.argv[1])
+for name in ("lib32-tesseract", "test-driver-dkms"):
+    pins[name] = {"version": "1-1", "reason": "deferred foreign provider"}
+print(json.dumps(pins, separators=(",", ":")))
+PY
+)"
+            printf '{"errors":[],"aur_policy":{"required":%s},"pin_plan":{"pins":%s}}' "$aur" "$pins" > "$2"
         elif [[ "$classify" == 1 ]]; then
             required='[]'
-            [[ "${CORE_AUR:-0}" == 0 ]] || required='["test-driver-dkms"]'
+            [[ "${CORE_AUR:-0}" == 0 ]] ||
+                required='["lib32-tesseract","test-driver-dkms"]'
+            [[ "${AUR_CLOSURE_CHANGED:-0}" == 0 ]] ||
+                required='["lib32-tesseract","new-unplanned-provider"]'
             printf '{"errors":[],"aur_policy":{"required":%s,"optional":["brave-bin"]}}' "$required" > "$2"
         else
             echo '{"packages":{}}' > "$2"
@@ -1495,12 +1531,14 @@ PY
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.calls.read_text()
         self.assertLess(calls.index("pacman -Su"), calls.index("orphan-mpg123 1"))
-        self.assertLess(calls.index("orphan-mpg123 1"), calls.index("enroll-yay"))
+        self.assertLess(calls.index("orphan-mpg123 1"),
+                        calls.index("check --classify-aur"))
         self.assertLess(calls.index("pacman -Su"), calls.index("os-update --deploy"))
         self.assertLess(calls.index("native-apps --group core"), calls.index("os-update --deploy --core"))
         self.assertLess(calls.index("os-update --deploy --core"), calls.index("check --core-only"))
         self.assertLess(calls.index("check --core-only"), calls.index("os-update --optional"))
-        self.assertLess(calls.index("os-update --optional"), calls.index("yay -Sua"))
+        self.assertNotIn("yay ", calls)
+        self.assertNotIn("enroll-yay", calls)
         self.assertNotIn("--group optional", calls)
         self.assertNotIn("--optional-apps-report", calls)
         self.assertLess(calls.index("check --before"), calls.index("os-update --finalize"))
@@ -1533,15 +1571,13 @@ PY
         official = [line for line in calls if line.startswith("pacman -Su ") and "--print" not in line]
         self.assertEqual(len(official), 1)
         self.assertIn("--ignore aquamarine,hyprland", official[0])
-        self.assertTrue(any(line.startswith("guard pins=aquamarine,hyprland ") and
+        self.assertTrue(any(line.startswith("guard pins=") and
+                            "aquamarine" in line and "hyprland" in line and
                             "--smplos-base-transaction -Su" in line for line in calls))
         for line in calls:
-            if line.startswith("yay -Sua"):
-                self.assertIn("--ignore aquamarine,hyprland,", line)
             if line.startswith(("check --core-only", "check --before")):
                 self.assertIn(f"--pins-report {self.log}.pins.json", line)
-        aur = [line for line in calls if line.startswith("yay -Sua")]
-        self.assertTrue(all("--pacman " in line for line in aur))
+        self.assertFalse([line for line in calls if line.startswith("yay ")])
         self.assertEqual(list((self.home / ".local/state/smplos/update").glob("pacman.*")), [])
         self.assertIn("os-update --finalize", calls)
 
@@ -1616,7 +1652,8 @@ sudo pacman -S --noconfirm native-dependency
         calls = self.calls.read_text()
         printing_transaction = "-S --needed --noconfirm cups cups-filters python-pycups avahi"
         self.assertTrue(any(
-            line.startswith("guard pins=aquamarine,hyprland ") and
+            line.startswith("guard pins=") and
+            "aquamarine" in line and "hyprland" in line and
             line.endswith(printing_transaction) for line in calls.splitlines()
         ))
         self.assertEqual(installed.read_text().splitlines(),
@@ -1627,7 +1664,7 @@ sudo pacman -S --noconfirm native-dependency
         calls = self.calls.read_text()
         self.assertIn("guard pins=aquamarine,hyprland", calls)
         self.assertIn("pacman -S --noconfirm native-dependency", calls)
-        self.assertIn("pacman -S --noconfirm aur-dependency", calls)
+        self.assertNotIn("pacman -S --noconfirm aur-dependency", calls)
         self.assertFalse(list((self.home / ".local/state/smplos/update").glob("privileged.*")))
         self.assertIn("os-update --finalize", calls)
         self.assertIn("status=complete\n", Path(str(self.log) + ".result").read_text())
@@ -1700,26 +1737,24 @@ exec /usr/bin/mktemp "$@"
         self.assertNotIn("--brave-report", calls)
         self.assertNotIn("orphan-mpg123", calls)
 
-    def test_brave_target_capture_precedes_optional_aur_and_failure_is_a_warning(self):
+    def test_optional_aur_is_reported_but_never_sent_to_yay_or_makepkg(self):
         result = self.run_body()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.calls.read_text()
-        self.assertLess(calls.index("enroll-yay"), calls.index("--capture-brave-target"))
-        self.assertLess(calls.index("--capture-brave-target"), calls.index("yay -Sua"))
+        self.assertNotIn("enroll-yay", calls)
+        self.assertNotIn("--capture-brave-target", calls)
+        self.assertNotIn("yay ", calls)
+        self.assertNotIn("makepkg", calls)
         self.assertLess(calls.index("90-rebuild-paru.hook"), calls.index("pacman -Su"))
-        self.assertIn(f"--brave-report {self.log}.brave.json", calls)
-        self.calls.write_text("")
-        result = self.run_body(BRAVE_TARGET_FAIL="1")
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("yay -Sua", self.calls.read_text())
-        self.assertIn("--finalize", self.calls.read_text())
-        self.assertIn("Update complete with warnings", result.stdout)
+        self.assertIn("Update complete!", result.stdout)
+        self.assertIn("explicit prebuilt-only", result.stdout)
 
-    def test_failed_yay_enrollment_skips_aur_and_never_finalizes(self):
-        result = self.run_body(YAY_ENROLL_FAIL="1")
+    def test_failed_aur_classification_never_builds_and_never_finalizes(self):
+        result = self.run_body(AUR_POLICY_FAIL="1")
         self.assertNotEqual(result.returncode, 0)
         calls = self.calls.read_text()
-        self.assertNotIn("yay -Sua", calls)
+        self.assertNotIn("yay ", calls)
+        self.assertNotIn("makepkg", calls)
         self.assertNotIn("--capture-brave-target", calls)
         self.assertNotIn("--brave-report", calls)
         self.assertNotIn("--finalize", calls)
@@ -1778,7 +1813,8 @@ exec /usr/bin/mktemp "$@"
         result = self.run_body(HOLD_BRAVE="1")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("--capture-brave-target", self.calls.read_text())
-        self.assertIn("Brave is deliberately held, not upgraded", result.stdout)
+        self.assertNotIn("yay ", self.calls.read_text())
+        self.assertIn("explicit prebuilt-only", result.stdout)
 
     def test_unexpected_exit_persists_interrupted_stage(self):
         self.mock("smplos-update-check", 'kill -TERM "$PPID"\n')
@@ -1786,11 +1822,13 @@ exec /usr/bin/mktemp "$@"
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("status=interrupted", (self.home / ".local/state/smplos/update/status").read_text())
 
-    def test_aur_and_both_flatpak_scopes_reuse_noninteractive_authentication(self):
+    def test_flatpak_scopes_reuse_noninteractive_authentication_without_aur_tools(self):
         result = self.run_body(FLATPAK_INSTALLED="1")
         self.assertEqual(result.returncode, 0, result.stdout)
         calls = self.calls.read_text()
-        self.assertIn("--sudoloop=false --sudo sudo --sudoflags=-n", calls)
+        self.assertNotIn("yay ", calls)
+        self.assertNotIn("enroll-yay", calls)
+        self.assertNotIn("makepkg", calls)
         self.assertIn("flatpak --user update -y --noninteractive", calls)
         self.assertIn("sudo -n flatpak --system update -y --noninteractive", calls)
         self.assertNotIn("sudo -v", calls)
@@ -1807,15 +1845,17 @@ exec /usr/bin/mktemp "$@"
         self.assertIn("status=complete-with-warnings", (self.home / ".local/state/smplos/update/status").read_text())
 
     def test_optional_failures_continue_other_apps_and_preserve_core_completion(self):
-        for failure in ("OPTIONAL_CONFIG_FAIL", "AUR_FAIL", "OPTIONAL_AUDIT_FAIL"):
+        for failure in ("OPTIONAL_CONFIG_FAIL", "OPTIONAL_AUDIT_FAIL"):
             with self.subTest(failure=failure):
                 self.calls.write_text("")
                 result = self.run_body(FLATPAK_INSTALLED="1", **{failure: "1"})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 calls = self.calls.read_text()
                 for expected in ("--group core", "--deploy --core", "--optional",
-                                 "yay -Sua", "flatpak --user update", "--finalize"):
+                                 "flatpak --user update", "--finalize"):
                     self.assertIn(expected, calls)
+                self.assertNotIn("yay ", calls)
+                self.assertNotIn("makepkg", calls)
                 self.assertIn("Update complete with warnings", result.stdout)
                 self.assertIn("core_verified=1", (self.home / ".local/state/smplos/update/status").read_text())
 
@@ -1830,26 +1870,26 @@ exec /usr/bin/mktemp "$@"
                 self.assertEqual(len(native), 1)
                 self.assertIn("--group core", native[0])
                 self.assertNotIn("--optional-apps-report", calls)
-                aur = [line for line in calls.splitlines() if line.startswith("yay -Sua")]
-                self.assertEqual(len(aur), 2 if mode == "full" else 0)
-                for line in aur:
-                    self.assertIn("nemo-smpl,control-surface,grafium-bin", line)
+                self.assertFalse([line for line in calls.splitlines() if line.startswith("yay ")])
 
-    def test_required_foreign_driver_updates_before_native_and_failure_remains_blocking(self):
+    def test_required_foreign_driver_is_reported_and_never_built_on_device(self):
         result = self.run_body(CORE_AUR="1")
         self.assertEqual(result.returncode, 0, result.stdout)
         calls = self.calls.read_text()
-        self.assertEqual(calls.count("yay -Sua"), 2)
-        self.assertLess(calls.index("yay -Sua"), calls.index("native-apps --group core"))
-        self.assertIn("brave-bin", calls)
-        self.assertIn("test-driver-dkms", calls)
-        self.calls.write_text("")
-        result = self.run_body(CORE_AUR="1", CORE_AUR_FAIL="1")
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("native-apps --group core", self.calls.read_text())
-        self.assertIn("os-update --deploy --core", self.calls.read_text())
-        self.assertNotIn("--group optional", self.calls.read_text())
-        self.assertNotIn("--finalize", self.calls.read_text())
+        self.assertNotIn("yay ", calls)
+        self.assertNotIn("makepkg", calls)
+        self.assertIn("lib32-tesseract", result.stdout)
+        self.assertIn("test-driver-dkms", result.stdout)
+        self.assertIn("installed dependency closure", result.stdout)
+        self.assertIn("native-apps --group core", calls)
+        self.assertIn("os-update --deploy --core", calls)
+        self.assertIn("--finalize", calls)
+
+    def test_update_orchestrator_has_no_yay_or_makepkg_build_path(self):
+        updater = (BIN / "smplos-update").read_text()
+        self.assertIsNone(re.search(r"(^|[;&|]\s*)yay(?:\s|$)", updater, re.M))
+        self.assertIsNone(re.search(r"(^|[;&|]\s*)makepkg(?:\s|$)", updater, re.M))
+        self.assertNotIn("_yay_run", updater)
 
     def test_unknown_aur_priority_and_late_core_breakage_never_publish_success(self):
         for failure in ("AUR_POLICY_FAIL", "FINAL_VERIFY_FAIL"):
@@ -1859,6 +1899,12 @@ exec /usr/bin/mktemp "$@"
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertNotIn("--finalize", self.calls.read_text())
                 self.assertIn("Update incomplete", result.stdout)
+
+    def test_changed_required_aur_closure_never_claims_core_coherence(self):
+        result = self.run_body(CORE_AUR="1", AUR_CLOSURE_CHANGED="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("foreign-package closure changed", result.stdout)
+        self.assertNotIn("os-update --deploy --core", self.calls.read_text())
 
     def test_completed_update_reboot_gate_blocks_before_auth_but_allows_repairs(self):
         state = self.home / ".local/state/smplos/update"

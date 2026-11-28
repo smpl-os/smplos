@@ -433,7 +433,6 @@ cat >> "$UPDATE_SCRIPT" << 'EOF' || bootstrap_fail "Cannot write updater body."
 set -o pipefail
 UPDATE_FAILED=0
 CORE_VERIFIED=0
-BRAVE_TARGET_REQUESTED=0
 OPTIONAL_WARNINGS=()
 # Set only when this run's system upgrade completed; gates the bundle.
 SYSTEM_UPGRADED=0
@@ -579,16 +578,6 @@ update_flatpak_scope() {
         echo "  Refreshing $scope Flatpak remote metadata before one retry..."
         LC_ALL=C "${flatpak_command[@]}" remote-ls --columns=ref >/dev/null || return 1
     done
-}
-
-_yay_run() {
-    local pacman_args=()
-    [[ -z "${SMPLOS_UPDATE_PACMAN:-}" ]] || pacman_args=(--pacman "$SMPLOS_UPDATE_PACMAN")
-    if command -v ionice &>/dev/null; then
-        nice -n 10 ionice -c 3 yay "$@" "${pacman_args[@]}"
-    else
-        nice -n 10 yay "$@" "${pacman_args[@]}"
-    fi
 }
 
 load_critical_packages() {
@@ -990,15 +979,26 @@ if [[ "$UPDATE_MODE" == full && $SYSTEM_UPGRADED -eq 1 ]] && check_update_power;
         UPDATE_FAILED=1
     fi
     critical_bundle_prompt_and_apply
-    echo "── Required AUR drivers, libraries and update tools ──"
-    if SMPLOS_SYSTEM_UPGRADED=1 smplos-ensure-yay &&
-        smplos-update-check --classify-aur --output "$LOG_FILE.aur.json"; then
-        if policy_lines=$(python3 - "$LOG_FILE.aur.json" <<'PY'
+    echo "── Prebuilt-only foreign package policy ──"
+    if smplos-update-check --classify-aur --output "$LOG_FILE.aur.json"; then
+        if policy_lines=$(python3 - "$LOG_FILE.aur.json" "$LOG_FILE.pins.json" <<'PY'
 import json, re, sys
 with open(sys.argv[1]) as stream:
     report = json.load(stream)
+with open(sys.argv[2]) as stream:
+    plan = json.load(stream)
 if report["errors"]:
     sys.exit("ERROR: AUR priority inventory contains errors")
+if plan.get("errors") or not isinstance(plan.get("pin_plan", {}).get("pins"), dict):
+    sys.exit("ERROR: missing dependency pin plan")
+planned = plan.get("aur_policy", {}).get("required")
+if planned is None:
+    sys.exit("ERROR: pin plan does not contain the foreign-package closure")
+if sorted(report["aur_policy"]["required"]) != sorted(planned):
+    sys.exit("ERROR: foreign-package closure changed after package planning; update is not coherent")
+missing_pins = set(planned) - set(plan["pin_plan"]["pins"])
+if missing_pins:
+    sys.exit("ERROR: required foreign provider was not retained: " + ", ".join(sorted(missing_pins)))
 for group in ("required", "optional"):
     packages = report["aur_policy"][group]
     if not isinstance(packages, list) or not all(
@@ -1019,14 +1019,18 @@ PY
             UPDATE_FAILED=1
         fi
     else
-        echo "  ERROR: required AUR tooling or dependency classification failed."
+        echo "  ERROR: foreign dependency classification failed."
         UPDATE_FAILED=1
     fi
-    if [[ $AUR_POLICY_READY -eq 1 && -n "$CORE_AUR_PACKAGES" ]]; then
-        if ! _yay_run -Sua --noconfirm --sudoloop=false --sudo "$SMPLOS_UPDATE_SUDO" --sudoflags=-n \
-            --ignore "$CRITICAL_IGNORE,nemo-smpl,control-surface,grafium-bin${OPTIONAL_AUR_PACKAGES:+,$OPTIONAL_AUR_PACKAGES}"; then
-            echo "  ERROR: required AUR drivers/libraries were not updated."
-            UPDATE_FAILED=1
+    if [[ $AUR_POLICY_READY -eq 1 ]]; then
+        if [[ -n "$CORE_AUR_PACKAGES" ]]; then
+            echo "  Required foreign packages were retained with their installed dependency closure:"
+            IFS=, read -r -a deferred_core_aur <<< "$CORE_AUR_PACKAGES"
+            printf '    - %s\n' "${deferred_core_aur[@]}"
+            echo "  No verified prebuilt package was supplied; automatic on-device AUR builds are disabled."
+        fi
+        if [[ -n "$OPTIONAL_AUR_PACKAGES" ]]; then
+            echo "  WARNING (deferred): foreign application packages are explicit prebuilt-only: $OPTIONAL_AUR_PACKAGES"
         fi
     fi
 fi
@@ -1045,6 +1049,9 @@ elif [[ "$NETWORK_OK" -eq 0 ]]; then
     UPDATE_FAILED=1
 elif ! check_update_power; then
     UPDATE_FAILED=1
+elif [[ "$UPDATE_MODE" == full && $AUR_POLICY_READY -ne 1 ]]; then
+    echo "  Skipped: required foreign-package closure is not coherent"
+    UPDATE_FAILED=1
 elif ! command -v smplos-update-apps &>/dev/null; then
     echo "  WARNING: smplos-update-apps not found in PATH (\$PATH=$PATH)"
     UPDATE_FAILED=1
@@ -1056,7 +1063,8 @@ fi
 echo
 
 update_stage desktop
-if [[ "$UPDATE_MODE" == full && $SYSTEM_UPGRADED -eq 1 ]] && check_update_power; then
+if [[ "$UPDATE_MODE" == full && $SYSTEM_UPGRADED -eq 1 &&
+      $AUR_POLICY_READY -eq 1 ]] && check_update_power; then
     export SMPLOS_SYSTEM_UPGRADED=1 SMPLOS_UPDATE_APP_OWNER=1
     smplos-os-update --deploy --core 2>&1 || {
         echo "  ERROR: smplos-os-update failed (exit $?)"
@@ -1095,22 +1103,11 @@ fi
 
 update_stage aur
 if [[ "$UPDATE_MODE" == full && $CORE_VERIFIED -eq 1 && $AUR_POLICY_READY -eq 1 ]]; then
-    echo "── Optional AUR apps (background priority) ──"
-    if [[ "$NETWORK_OK" -eq 1 ]] && check_update_power; then
-        if [[ ",$STACK_PIN_IGNORE," == *,brave-bin,* ]]; then
-            echo "  Brave is deliberately held, not upgraded; security updates may be deferred."
-        else
-            BRAVE_TARGET_REQUESTED=1
-            run_optional "Brave target capture" smplos-update-check \
-                --capture-brave-target --output "$LOG_FILE.brave.json"
-        fi
-        if [[ -n "$OPTIONAL_AUR_PACKAGES" ]]; then
-            run_optional "Optional AUR apps" _yay_run -Sua --noconfirm --sudoloop=false \
-                --sudo "$SMPLOS_UPDATE_SUDO" --sudoflags=-n \
-                --ignore "$CRITICAL_IGNORE,nemo-smpl,control-surface,grafium-bin${CORE_AUR_PACKAGES:+,$CORE_AUR_PACKAGES}"
-        fi
+    echo "── Explicit prebuilt packages only ──"
+    if [[ -n "$OPTIONAL_AUR_PACKAGES" ]]; then
+        echo "  Optional AUR updates require an explicit verified package delivery; no packages were built here."
     else
-        optional_warning "Optional AUR updates deferred: network and external power are required."
+        echo "  No foreign packages need attention."
     fi
 fi
 
@@ -1180,7 +1177,6 @@ echo
 check_args=(--before "$LOG_FILE.before.json" --output "$LOG_FILE.after.json"
     --apps-report "$LOG_FILE.apps.json"
     --mode "$UPDATE_MODE" "${pin_check_args[@]}")
-[[ $BRAVE_TARGET_REQUESTED -eq 0 ]] || check_args+=(--brave-report "$LOG_FILE.brave.json")
 for warning in "${OPTIONAL_WARNINGS[@]}"; do check_args+=(--optional-warning "$warning"); done
 [[ $UPDATE_FAILED -eq 0 ]] || check_args+=(--required-error "A required update operation failed; see $LOG_FILE")
 AUDIT_WARNINGS=0
