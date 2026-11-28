@@ -78,6 +78,18 @@ smplos_calendar_service_valid() {
         grep -qxF 'WantedBy=default.target' "$1"
 }
 
+smplos_calendar_service_present() {
+    local unit=smpl-calendar-alertd.service existing
+    for existing in \
+        "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit" \
+        "${XDG_RUNTIME_DIR:-/run/user/$UID}/systemd/user/$unit" \
+        "/etc/systemd/user/$unit" "/run/systemd/user/$unit" \
+        "/usr/local/lib/systemd/user/$unit" "/usr/lib/systemd/user/$unit"; do
+        [[ -e "$existing" || -L "$existing" ]] && return 0
+    done
+    return 1
+}
+
 smplos_app_bundle_valid() {
     smplos_app_binaries_valid "$1" || return 1
     local app validator="${2:-smplos_app_linkage_valid}"

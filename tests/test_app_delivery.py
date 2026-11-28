@@ -736,6 +736,28 @@ install_prebuilt_apps
         self.assertIn("preserving existing", result.stderr)
         self.assertFalse((self.home / ".config/systemd/user" / CALENDAR_SERVICE).exists())
 
+    def test_existing_system_unit_or_user_mask_counts_as_present_on_upgrades(self):
+        self.assertNotEqual(
+            self.shell(f'source "{self.library}"\nsmplos_calendar_service_present').returncode,
+            0,
+        )
+        units = self.home / ".config/systemd/user"
+        units.mkdir(parents=True)
+        target = units / CALENDAR_SERVICE
+        target.symlink_to("/dev/null")
+        self.assertEqual(
+            self.shell(f'source "{self.library}"\nsmplos_calendar_service_present').returncode,
+            0,
+        )
+        target.unlink()
+        system = self.base / "system-units/usr/local/lib/systemd/user"
+        system.mkdir(parents=True)
+        (system / CALENDAR_SERVICE).write_text(SERVICE_CONTENT)
+        self.assertEqual(
+            self.shell(f'source "{self.library}"\nsmplos_calendar_service_present').returncode,
+            0,
+        )
+
     def test_service_updates_owned_unit_but_keeps_enabled_state(self):
         self.assertEqual(self.install_service().returncode, 0)
         units = self.home / ".config/systemd/user"
@@ -959,6 +981,7 @@ esac
 [[ "$1" == pacman && "$2" == -U ]] || exit 99
 exec "$@"
 """)
+        self.mock("pgrep", "#!/bin/sh\nexit 1\n")
         self.mock("vercmp", """#!/usr/bin/python3
 import re,sys
 a,b=(tuple(map(int,re.findall(r'\\d+',v))) for v in sys.argv[1:])
@@ -969,7 +992,8 @@ print((a>b)-(a<b))
         path = ROOT / "src/shared/bin/smplos-update-apps"
         script = f'source "{ROOT}/src/shared/lib/smplos-release-package.sh"\n'
         script += "\n".join(function(path, name) for name in
-                            ("_gh_api", "_cached_ver", "update_nemo_smpl"))
+                            ("_gh_api", "_cached_ver", "smplos_pid_is_ancestor",
+                             "smplos_close_component_apps", "update_nemo_smpl"))
         script += """
 STATE_DIR="$HOME/state"; mkdir -p "$STATE_DIR"
 CHECK_ONLY=0; QUIET=0; n_updated=0
@@ -985,7 +1009,7 @@ update_nemo_smpl
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.home / "state/nemo-smpl").read_text(), "v1.4.72\n")
         self.assertIn("-U --noconfirm /tmp/nemo-smpl.", (self.home / "pacman.log").read_text())
-        self.assertIn("No running windows were stopped", result.stdout)
+        self.assertIn("Running Nemo windows were closed", result.stdout)
 
     def test_nemo_cached_tag_missing_install_repairs_but_newer_never_downgrades(self):
         self.nemo_release()
@@ -1175,6 +1199,33 @@ rebuild-app-cache() { :; }
         for component in ("nemo-smpl", "control-surface"):
             self.assertEqual(components[component]["status"], "pinned")
             self.assertIsNone(components[component]["target"])
+
+    def test_broken_timeshift_autosnap_is_bypassed_only_for_package_repair(self):
+        updater = (ROOT / "src/shared/bin/smplos-update").read_text()
+        apps = (ROOT / "src/shared/bin/smplos-update-apps").read_text()
+        self.assertIn("timeshift --version", updater)
+        self.assertIn("export SKIP_AUTOSNAP=1", updater)
+        self.assertIn("SKIP_AUTOSNAP=1", apps)
+        self.assertIn("command sudo -n env SKIP_AUTOSNAP=1", apps)
+
+    def test_native_component_update_closes_running_app_but_not_updater_ancestor(self):
+        path = ROOT / "src/shared/bin/smplos-update-apps"
+        script = "\n".join(function(path, name) for name in (
+            "smplos_pid_is_ancestor", "smplos_close_component_apps",
+        ))
+        script += """
+log() { echo "$*"; }
+sleep 30 & victim=$!
+pgrep() { printf '%s\\n' "$victim" "$PPID"; }
+kill() { printf 'kill %s %s\\n' "$1" "$2"; builtin kill "$1" "$2"; }
+smplos_close_component_apps nemo-smpl
+if builtin kill -0 "$victim" 2>/dev/null; then echo victim-survived; exit 1; fi
+echo closed
+"""
+        result = self.shell(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("kill -TERM", result.stdout)
+        self.assertIn("closed", result.stdout)
 
     def test_native_groups_do_not_run_unrelated_components_or_overwrite_their_reports(self):
         path = ROOT / "src/shared/bin/smplos-update-apps"

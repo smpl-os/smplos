@@ -758,6 +758,29 @@ class Audit:
                 removals[package] = installed
         return removals
 
+    @staticmethod
+    def soname_from_provide(value):
+        match = re.fullmatch(r"(.+\.so)=(\d+)-\d+", value)
+        if not match:
+            return None
+        return f"{match[1]}.{match[2]}"
+
+    def installed_package_needs_sonames(self, package, sonames):
+        result = self.command("pacman", "-Ql", package)
+        if result is None or result.returncode:
+            return False
+        needs = set()
+        for line in result.stdout.splitlines():
+            fields = line.split(maxsplit=1)
+            if len(fields) != 2 or not fields[1].startswith(("/usr/bin/", "/usr/lib/", "/usr/lib64/")):
+                continue
+            path = Path(fields[1])
+            elf = self.command("readelf", "-d", str(path))
+            if elf is None or elf.returncode:
+                continue
+            needs.update(re.findall(r"\[([^\]]+\.so(?:\.[^]]+)?)\]", elf.stdout))
+        return bool(needs & sonames)
+
     def plan_pins(self):
         packages = self.report["packages"]
         inputs = package_inputs(self.command)
@@ -834,9 +857,28 @@ class Audit:
                         if ".so" in value and value != "None"
                     }
                     if current != target:
-                        abi_additions[name] = (
-                            "provides shared-object ABI required by the protected stack"
+                        target_sonames = {
+                            soname for soname in map(self.soname_from_provide, target)
+                            if soname
+                        }
+                        consumers = {
+                            consumer for consumer, metadata in records.items()
+                            if any(re.split(r"[<>=]", value, maxsplit=1)[0] == name
+                                   for value in metadata.get("Depends On", []))
+                        }
+                        # A provider SONAME transition is safe only when every
+                        # installed direct consumer moves in the same transaction
+                        # or is already linked to the target SONAME. Pinning just
+                        # the provider creates a half-upgraded filesystem.
+                        coordinated = bool(consumers) and all(
+                            consumer in plan["targets"]
+                            or self.installed_package_needs_sonames(consumer, target_sonames)
+                            for consumer in consumers
                         )
+                        if not coordinated:
+                            abi_additions[name] = (
+                                "provides shared-object ABI required by a protected stack consumer"
+                            )
                 blocked = {name for name in plan["targets"] if self.ignored_candidate(name)}
                 for name, metadata in self.planned_metadata.items():
                     if any(re.split(r"[<>=]", value, maxsplit=1)[0] in pins and

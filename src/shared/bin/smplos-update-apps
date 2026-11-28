@@ -40,6 +40,7 @@ fi
 mkdir -p "$STATE_DIR" "$SMPLOS_BIN"
 
 CHECK_ONLY=0; QUIET=0; REPORT_FILE=""; GROUP=all
+SMPLOS_RESTART_BAR=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --check) CHECK_ONLY=1 ;;
@@ -90,7 +91,21 @@ if [[ "$GROUP" != optional && "${SMPLOS_SUDO_READY:-0}" != "1" && $CHECK_ONLY -e
 fi
 if [[ $CHECK_ONLY -eq 0 ]]; then
     if ! declare -F sudo >/dev/null; then
-        sudo() { command sudo -n "$@"; }
+        sudo() {
+            if [[ "${1:-}" == pacman && "${SKIP_AUTOSNAP:-}" == 1 ]]; then
+                command sudo -n env SKIP_AUTOSNAP=1 "$@"
+            else
+                command sudo -n "$@"
+            fi
+        }
+    fi
+
+    if [[ "${SKIP_AUTOSNAP:-}" != 1 &&
+          -e /usr/share/libalpm/hooks/00-timeshift-autosnap.hook &&
+          -n "$(command -v timeshift || true)" ]] &&
+        ! timeout 10 timeshift --version >/dev/null 2>&1; then
+        export SKIP_AUTOSNAP=1
+        echo "  \u26a0 Timeshift is currently broken; autosnap is skipped for native package repair" >&2
     fi
     export -f sudo
 fi
@@ -99,6 +114,67 @@ fi
 log()  { [[ $QUIET -eq 0 ]] && echo "  $*" || true; }
 ok()   { [[ $QUIET -eq 0 ]] && echo "  \u2713 $*" || true; }
 warn() { echo "  \u26a0 $*" >&2; }
+
+smplos_pid_is_ancestor() {
+    local wanted="$1" current="$$" parent
+    while [[ "$current" =~ ^[0-9]+$ && "$current" -gt 1 ]]; do
+        [[ "$current" != "$wanted" ]] || return 0
+        parent=$(awk '{print $4}' "/proc/$current/stat" 2>/dev/null) || return 1
+        current="$parent"
+    done
+    return 1
+}
+
+# Close exact user-owned binaries before replacing them. Never terminate an
+# ancestor (such as the st terminal hosting this updater), and never use a
+# process-name wildcard.
+smplos_close_component_apps() {
+    local component="$1" name pid remaining attempt
+    local -a names pids
+    case "$component" in
+        smpl-apps)
+            names=(start-menu notif-center settings app-center webapp-center
+                   sync-center-daemon sync-center-gui smpl-calendar
+                   smpl-calendar-alertd smpl-hints smpl-hintsd smpl-bar
+                   xr-workspace xr-game)
+            ;;
+        st-smpl) names=(st-wl st) ;;
+        nemo-smpl) names=(nemo nemo-desktop) ;;
+        micro-smpl) names=(micro) ;;
+        *) names=() ;;
+    esac
+    for name in "${names[@]}"; do
+        mapfile -t pids < <(pgrep -u "$UID" -x "${name:0:15}" 2>/dev/null || true)
+        remaining=()
+        for pid in "${pids[@]}"; do
+            [[ "$pid" =~ ^[0-9]+$ ]] || continue
+            smplos_pid_is_ancestor "$pid" && continue
+            remaining+=("$pid")
+            [[ "$name" != smpl-bar ]] || SMPLOS_RESTART_BAR=1
+        done
+        ((${#remaining[@]})) || continue
+        log "Closing running $name before update"
+        for pid in "${remaining[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+        for attempt in {1..10}; do
+            pids=()
+            for pid in "${remaining[@]}"; do
+                kill -0 "$pid" 2>/dev/null && pids+=("$pid")
+            done
+            remaining=("${pids[@]}")
+            ((${#remaining[@]})) || break
+            sleep 0.1
+        done
+        for pid in "${remaining[@]}"; do kill -KILL "$pid" 2>/dev/null || true; done
+    done
+}
+
+smplos_restore_component_apps() {
+    if [[ "${SMPLOS_RESTART_BAR:-0}" == 1 ]]; then
+        bar-ctl ensure >/dev/null 2>&1 ||
+            warn "smpl-bar could not be restarted; run bar-ctl ensure after the update"
+        SMPLOS_RESTART_BAR=0
+    fi
+}
 
 _version_gt() {
     local a="${1#v}" b="${2#v}"
@@ -254,7 +330,7 @@ update_smpl_apps() {
     if [[ -n "$cached_ver" ]] && ! _version_gt "$remote_ver" "$cached_ver" \
         && smplos_app_binaries_valid /usr/local/bin \
         && component_files_current smpl-apps "${installed[@]}" \
-        && [[ -f "${XDG_STATE_HOME:-$HOME/.local/state}/smplos/calendar-service/last-installed.service" ]]; then
+        && smplos_calendar_service_present; then
         ok "smpl-apps: up to date ($cached_ver)"
         if [[ -s "$STATE_DIR/smpl-apps-retained.sha256" ]]; then
             log "XR module: optional binaries retained from an earlier release, not upgraded by $cached_ver"
@@ -282,7 +358,7 @@ update_smpl_apps() {
 
     local tmpdir
     tmpdir=$(mktemp -d /tmp/smplos-apps.XXXXXX)
-    trap "rm -rf '$tmpdir'" RETURN
+    trap "rm -rf '$tmpdir'; declare -F smplos_restore_component_apps >/dev/null && smplos_restore_component_apps" RETURN
 
     if ! smplos_download_app_bundle "$tarball_url" "$tmpdir"; then
         warn "smpl-apps: incomplete or failed download; version not recorded"
@@ -322,7 +398,12 @@ update_smpl_apps() {
         [[ ! -f "$tmpdir/$xrbin" ]] || smplos_xr_file_valid "$tmpdir/$xrbin" || return 1
     done
 
-    # Atomic rename preserves already-running mappings; never kill user work.
+    if declare -F smplos_close_component_apps >/dev/null; then
+        smplos_close_component_apps smpl-apps
+    fi
+
+    # Atomic rename preserves file continuity while running mappings are closed
+    # only for this requested update.
     for app in "${SMPLOS_APP_BINS[@]}"; do
         local src="$tmpdir/$app"
         [[ -f "$src" ]] || continue
@@ -388,7 +469,7 @@ update_smpl_apps() {
     record_component_files smpl-apps "${installed[@]}" || return 1
     echo "$remote_ver" > "$STATE_DIR/smpl-apps"
     ok "smpl-apps: updated to $remote_ver"
-    log "Close and reopen apps for the new code; log out/in for background daemons. Running native apps were not stopped."
+    log "Affected running apps were closed before replacement; background services can load the new code on log out/in."
     ((n_updated++)) || true
 }
 
@@ -435,6 +516,8 @@ update_st_smpl() {
 
     if curl -fSL --connect-timeout 30 --retry 3 --progress-bar \
             "$asset_url" -o "$tmpfile"; then
+        declare -F smplos_close_component_apps >/dev/null &&
+            smplos_close_component_apps st-smpl
         smplos_install_app_binary "$tmpfile" "/usr/local/bin/st-wl" || return 1
         # Single-copy invariant: scrub the shadow instead of mirroring the
         # binary into it. See the apps loop above for the full rationale.
@@ -538,6 +621,9 @@ update_nemo_smpl() {
             return 1
         }
 
+        if declare -F smplos_close_component_apps >/dev/null; then
+            smplos_close_component_apps nemo-smpl
+        fi
         if sudo pacman -U --noconfirm "$tmpfile"; then
             smplos_package_current nemo-smpl "$remote_ver" "$package_target" || {
                 warn "nemo-smpl: installation did not reach intact package $package_target; not recorded"
@@ -547,7 +633,7 @@ update_nemo_smpl() {
             ok "nemo-smpl: updated to $remote_ver"
             ((n_updated++)) || true
 
-            log "Close and reopen Nemo when file operations finish to load the new binary. No running windows were stopped."
+            log "Running Nemo windows were closed before replacement; reopen Nemo to use the new binary."
         else
             warn "nemo-smpl: pacman -U failed"
             return 1
@@ -605,6 +691,9 @@ update_micro_smpl() {
         local micro_bin
         micro_bin=$(find "$tmpdir" -name micro -type f | head -1)
         if [[ -n "$micro_bin" ]]; then
+            if declare -F smplos_close_component_apps >/dev/null; then
+                smplos_close_component_apps micro-smpl
+            fi
             smplos_install_app_binary "$micro_bin" "/usr/local/bin/micro" || return 1
             # Single-copy invariant: scrub shadows rather than mirror.
             local m_shadow

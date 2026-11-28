@@ -27,6 +27,18 @@ smplos_privileged() {
     fi
 }
 
+prepare_package_hook_environment() {
+    if [[ "${SKIP_AUTOSNAP:-}" == 1 ]] ||
+        [[ ! -e /usr/share/libalpm/hooks/00-timeshift-autosnap.hook ]]; then
+        return 0
+    fi
+    if command -v timeshift >/dev/null 2>&1 &&
+        ! timeout 10 timeshift --version >/dev/null 2>&1; then
+        export SKIP_AUTOSNAP=1
+        echo "  WARNING: Timeshift is currently broken; autosnap is skipped for this run so package repair can complete." >&2
+    fi
+}
+
 # Apps mode never performs a partial host-package upgrade.
 UPDATE_MODE="full"
 BOOTSTRAP_ONLY=0
@@ -57,6 +69,7 @@ done
 }
 export SMPLOS_UPDATE_AUTH
 export -f smplos_privileged
+prepare_package_hook_environment
 
 # ── Notification helper ──────────────────────────────────────────────────────
 # Never emit the "Cannot autolaunch D-Bus without X11 $DISPLAY" noise when
@@ -508,7 +521,14 @@ sudo() {
     while [[ "${1:-}" == -k || "${1:-}" == -n ]]; do shift; done
     if [[ "${1:-}" == pacman && -n "${SMPLOS_UPDATE_PACMAN:-}" ]]; then
         shift
-        smplos_privileged "$SMPLOS_UPDATE_PACMAN" "$@"
+        if [[ "${SKIP_AUTOSNAP:-}" == 1 ]]; then
+            smplos_privileged /usr/bin/env SKIP_AUTOSNAP=1 "$SMPLOS_UPDATE_PACMAN" "$@"
+        else
+            smplos_privileged "$SMPLOS_UPDATE_PACMAN" "$@"
+        fi
+    elif [[ "${1:-}" == pacman && "${SKIP_AUTOSNAP:-}" == 1 ]]; then
+        shift
+        smplos_privileged /usr/bin/env SKIP_AUTOSNAP=1 pacman "$@"
     else
         smplos_privileged "$@"
     fi

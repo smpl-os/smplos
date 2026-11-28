@@ -36,6 +36,9 @@ class PinPlanTests(unittest.TestCase):
         self.groups = ""
         self.repo_groups = ""
         self.target_provides = {}
+        self.target_dependencies = {}
+        self.owned_files = {}
+        self.needed_sonames = {}
         self.database = self.fixture.base / "db"
         (self.database / "local").mkdir(parents=True)
         (self.database / "local/ALPM_DB_VERSION").write_text("9\n")
@@ -61,8 +64,21 @@ class PinPlanTests(unittest.TestCase):
             output = "".join(
                 f"Name : {name}\nVersion : {versions[name]}\n"
                 f"Provides : {' '.join(self.target_provides.get(name, self.fixture.provides.get(name, ['None'])))}\n"
-                "Depends On : None\nReplaces : None\nConflicts With : None\n\n"
+                f"Depends On : {' '.join(self.target_dependencies.get(name, ['None']))}\n"
+                "Replaces : None\nConflicts With : None\n\n"
                 for name in args[2:]
+            )
+            return subprocess.CompletedProcess(args, 0, output, "")
+        if args[:2] == ("pacman", "-Ql") and args[2] in self.owned_files:
+            return subprocess.CompletedProcess(
+                args, 0,
+                "".join(f"{args[2]} {path}\n" for path in self.owned_files[args[2]]),
+                "",
+            )
+        if args[:2] == ("readelf", "-d") and args[2] in self.needed_sonames:
+            output = "".join(
+                f" 0x1 (NEEDED) Shared library: [{name}]\n"
+                for name in self.needed_sonames[args[2]]
             )
             return subprocess.CompletedProcess(args, 0, output, "")
         if args[:2] == ("pacman", "-Su"):
@@ -160,6 +176,62 @@ class PinPlanTests(unittest.TestCase):
         self.assertIn("imv", pins)
         self.assertIn("shared-object ABI", pins["libjxl"]["reason"])
         self.assertEqual(audit.report["pin_plan"]["targets"], {"tailscale": "2-1"})
+
+    def test_provider_soname_moves_when_every_installed_consumer_moves_with_it(self):
+        self.patterns += "protected\n"
+        (self.policy / "critical-packages.txt").write_text(self.patterns)
+        self.fixture.packages.update({"protected": "1-1", "consumer": "1-1", "provider": "1-1"})
+        self.fixture.dependencies["protected"] = ["consumer"]
+        self.fixture.dependencies["consumer"] = ["provider"]
+        self.fixture.provides["provider"] = ["libprovider.so=36-64"]
+        self.target_provides["provider"] = ["libprovider.so=37-64"]
+        self.target_dependencies["consumer"] = ["provider"]
+        self.responses = [(0, "provider 2-1\nconsumer 2-1\ntailscale 2-1\n", "")]
+        audit = self.plan()
+        self.assertEqual(audit.report["errors"], [])
+        self.assertNotIn("provider", audit.report["pin_plan"]["pins"])
+        self.assertNotIn("consumer", audit.report["pin_plan"]["pins"])
+        self.assertEqual(
+            audit.report["pin_plan"]["targets"],
+            {"provider": "2-1", "consumer": "2-1", "tailscale": "2-1"},
+        )
+
+    def test_provider_soname_moves_when_installed_consumer_already_needs_target_abi(self):
+        self.patterns += "protected\n"
+        (self.policy / "critical-packages.txt").write_text(self.patterns)
+        self.fixture.packages.update({"protected": "1-1", "vte3": "1-1", "simdutf": "1-1"})
+        self.fixture.dependencies["protected"] = ["vte3"]
+        self.fixture.dependencies["vte3"] = ["simdutf"]
+        self.fixture.provides["simdutf"] = ["libsimdutf.so=36-64"]
+        self.target_provides["simdutf"] = ["libsimdutf.so=37-64"]
+        self.owned_files["vte3"] = ["/usr/lib/libvte.so"]
+        self.needed_sonames["/usr/lib/libvte.so"] = ["libsimdutf.so.37"]
+        self.responses = [(0, "simdutf 2-1\ntailscale 2-1\n", "")]
+        audit = self.plan()
+        self.assertEqual(audit.report["errors"], [])
+        self.assertNotIn("simdutf", audit.report["pin_plan"]["pins"])
+        self.assertEqual(
+            audit.report["pin_plan"]["targets"],
+            {"simdutf": "2-1", "tailscale": "2-1"},
+        )
+
+    def test_provider_soname_stays_pinned_when_an_installed_consumer_still_needs_old_abi(self):
+        self.patterns += "protected\n"
+        (self.policy / "critical-packages.txt").write_text(self.patterns)
+        self.fixture.packages.update({"protected": "1-1", "vte3": "1-1", "simdutf": "1-1"})
+        self.fixture.dependencies["protected"] = ["vte3"]
+        self.fixture.dependencies["vte3"] = ["simdutf"]
+        self.fixture.provides["simdutf"] = ["libsimdutf.so=36-64"]
+        self.target_provides["simdutf"] = ["libsimdutf.so=37-64"]
+        self.owned_files["vte3"] = ["/usr/lib/libvte.so"]
+        self.needed_sonames["/usr/lib/libvte.so"] = ["libsimdutf.so.36"]
+        self.responses = [
+            (0, "simdutf 2-1\nvte-common 2-1\n", ""),
+            (0, "tailscale 2-1\n", ""),
+        ]
+        audit = self.plan()
+        self.assertEqual(audit.report["errors"], [])
+        self.assertIn("simdutf", audit.report["pin_plan"]["pins"])
 
     def test_unknown_or_unrelated_solver_errors_are_not_hidden_by_freezing_more_packages(self):
         for output in (
