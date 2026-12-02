@@ -14,7 +14,7 @@ hl.on("hyprland.start", function()
     -- whatever config was on disk at boot time so Settings-driven changes
     -- silently no-op until the next reboot. Never uncomment.
     -- hl.exec_cmd("hypridle")
-    hl.exec_cmd("dunst")
+    hl.exec_cmd("env GIO_USE_VFS=local dunst")
 
     -- Sync saved keyboard layouts to compositor (before the native bar starts)
     hl.exec_cmd("kb-sync")

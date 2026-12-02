@@ -27,6 +27,43 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotRegex(recipe, r"(?m)^\s*install=")
         self.assertIn("SMPLOS_DUNST_SOURCE=", recipe)
 
+    def test_dunst_local_files_bypass_gvfs_for_every_launch_path(self):
+        root = path.parents[4]
+        recipe = (path.parent / "PKGBUILD").read_text()
+        unit = (path.parent / "dunst.service").read_text()
+        autostart_conf = (
+            root / "src/compositors/hyprland/hypr/autostart.conf"
+        ).read_text()
+        autostart_lua = (
+            root / "src/compositors/hyprland/hypr/autostart.lua"
+        ).read_text()
+        self.assertIn("pkgrel=3", recipe)
+        self.assertIn("install -Dm644 \"$srcdir/dunst.service\"", recipe)
+        self.assertIn("Environment=GIO_USE_VFS=local", unit)
+        self.assertIn("env GIO_USE_VFS=local dunst", autostart_conf)
+        self.assertIn("env GIO_USE_VFS=local dunst", autostart_lua)
+
+    def test_local_vfs_migration_installs_without_restarting_or_clearing_history(self):
+        repo = path.parents[4]
+        script = repo / "migrations/20261202-090000-dunst-local-vfs.sh"
+        text = script.read_text()
+        self.assertIn("SMPLOS_UPDATE_PRIORITY=core", text)
+        self.assertNotRegex(text, r"\b(kill|pkill|killall|dunstctl|hyprctl|systemctl|pkexec|sudo)\b")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            lib = root / "src/shared/lib/smplos-pkgbuild.sh"
+            lib.parent.mkdir(parents=True)
+            lib.write_text(
+                'smplos_pkgbuild_version() { printf "1.13.2-3\\n"; }\n'
+                'smplos_pkg_version() { printf "%s\\n" "$CURRENT_VERSION"; }\n'
+                'smplos_pkgbuild_install() { CURRENT_VERSION=1.13.2-3; }\n')
+            result = subprocess.run(
+                ["/bin/bash", str(script)], text=True, capture_output=True, timeout=5,
+                env={"PATH": temp, "SMPLOS_REPO": temp,
+                     "CURRENT_VERSION": "1.13.2-2"})
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertIn("without changing history", result.stdout)
+
     def test_actual_migration_only_installs_or_reports_retryable_failure(self):
         repo = path.parents[4]
         script = repo / "migrations/20261028-080000-signal-notification-workspace.sh"
