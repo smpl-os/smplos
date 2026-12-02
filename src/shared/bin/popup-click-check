@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Called on every left click while Hyprland is running, via the always-on
 # non-consuming `, mouse:272` bind registered in hypr/popup_watchers.lua.
 #
@@ -11,6 +11,48 @@
 #
 # Cost: an extra pgrep per left click when no popup is open (~1 ms).
 # When a popup IS open, each check does two hyprctl JSON queries.
+
+command -v jq >/dev/null 2>&1 && {
+    cursor=$(hyprctl cursorpos -j 2>/dev/null) &&
+    windows=$(hyprctl clients -j 2>/dev/null) &&
+    active=$(hyprctl activewindow -j 2>/dev/null) &&
+    messenger=$(
+        jq -er \
+            --argjson cursor "$cursor" \
+            '
+            [
+                .[] as $window
+                | select(
+                    (($window.tags // []) | index("messenger*")) and
+                    ($window.mapped != false) and
+                    ($window.hidden != true) and
+                    ($window.workspace.id > 0) and
+                    ($cursor.x >= $window.at[0]) and
+                    ($cursor.x <= ($window.at[0] + $window.size[0])) and
+                    ($cursor.y >= $window.at[1]) and
+                    ($cursor.y <= ($window.at[1] + $window.size[1]))
+                )
+                | $window
+            ]
+            | sort_by((.floating | not), .focusHistoryID)
+            | first.address // empty
+            ' <<< "$windows"
+    ) &&
+    if [[ -n "$messenger" ]] &&
+       ! jq -e --argjson cursor "$cursor" '
+            any(.[];
+                ((.class == "start-menu" or .class == "smpl-calendar") or
+                 (.class == "smpl-bar" and (.title | startswith("smpl-bar:")))) and
+                (.mapped != false) and (.hidden != true) and
+                ($cursor.x >= .at[0]) and
+                ($cursor.x <= (.at[0] + .size[0])) and
+                ($cursor.y >= .at[1]) and
+                ($cursor.y <= (.at[1] + .size[1]))
+            )' <<< "$windows" >/dev/null &&
+       [[ "$(jq -r '.address // empty' <<< "$active")" != "$messenger" ]]; then
+        hyprctl dispatch "hl.dsp.focus({window='address:${messenger}'})" >/dev/null 2>&1
+    fi
+} || true
 
 pgrep -x start-menu    >/dev/null 2>&1 && start-menu-click-check    &
 pgrep -x smpl-calendar >/dev/null 2>&1 && smpl-calendar-click-check &
