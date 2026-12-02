@@ -161,6 +161,18 @@ hypr_dispatch() {
   [[ "$reply" == ok ]] || fail "Hyprland rejected the window action: $reply"
 }
 
+focus_window() {
+  local target="$1" attempt active
+  for attempt in 1 2 3 4; do
+    hypr_dispatch "hl.dsp.focus({window='address:${target}'})"
+    active=$(hyprctl -j activewindow 2>/dev/null | jq -er '.address // empty') \
+      || fail "Cannot verify the messenger window focus"
+    [[ "$active" == "$target" ]] && return 0
+    (( attempt == 4 )) || sleep 0.05
+  done
+  fail "Hyprland did not focus the messenger window after moving it"
+}
+
 evacuate_workspace_aliens() {
   local target_addr="${1:-}" cur_ws addrs addr
   cur_ws=$(hyprctl activeworkspace -j | jq -er '.id | numbers') \
@@ -325,7 +337,9 @@ if [[ -n "$window_json" ]]; then
     # asked to move the window in by the frame. It does nothing without a frame
     # or without the plugin; an unknown command is no reason to stop.
     hyprctl smplhud fit "$addr" >/dev/null 2>&1 || true
-    hypr_dispatch "hl.dsp.focus({window='address:${addr}'})"
+    # Moving from a special workspace completes asynchronously. An immediate
+    # focus dispatch can be accepted and then overwritten by the move/layout.
+    focus_window "$addr"
   else
     return_target=$(return_focus_target)
     # Focus the background window before moving Signal away, so the scrolling

@@ -41,7 +41,11 @@ elif args[0] == "dispatch":
     command = args[1]
     address = re.search(r"address:(0x[0-9a-f]+)", command)
     if ".focus(" in command:
-        focus(address[1])
+        if state.get("reject_next_focus") == address[1]:
+            state.pop("reject_next_focus")
+            state["active"] = state.get("focus_fallback", "0x10")
+        else:
+            focus(address[1])
     elif ".window.move(" in command and "workspace=" in command:
         w = client(address[1])
         workspace = re.search(r"workspace='([^']+)'", command)[1]
@@ -142,6 +146,18 @@ class MessengerFocusTests(unittest.TestCase):
         self.assertEqual(signal["at"], [2078, 686])
         self.assertEqual(json.loads(self.focus_state.read_text())["address"], "0x10")
         self.assertNotIn(["cursorpos"], self.calls())
+
+    def test_show_retries_focus_race_after_special_workspace_move(self):
+        state = self.state()
+        state["reject_next_focus"] = "0x20"
+        state["focus_fallback"] = "0x10"
+        self.save(state)
+        self.toggle()
+        self.assertEqual(self.state()["active"], "0x20")
+        focus_calls = [c for c in self.calls()
+                       if c[:2] == ["dispatch",
+                                    "hl.dsp.focus({window='address:0x20'})"]]
+        self.assertEqual(len(focus_calls), 2)
 
     def test_hide_restores_exact_previous_window_before_and_after_special_hide(self):
         self.toggle()
