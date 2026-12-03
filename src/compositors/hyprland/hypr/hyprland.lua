@@ -29,6 +29,12 @@ require("workspace_policy")
 -- ── Configuration modules ──────────────────────────────────────────────────
 require("envs")
 require("input")
+local keyboard_ok, keyboard_err = pcall(function()
+    require("keyboard_loader").load(
+        (os.getenv("HOME") or "") .. "/.config/hypr/input.conf"
+    )
+end)
+if not keyboard_ok then print("keyboard_loader failed: " .. tostring(keyboard_err)) end
 -- User-saved pointer options (written by Settings → Mouse) go on top of the
 -- input defaults above. Isolated like the monitors loader: a failure here
 -- must never abort the rest of the config.
