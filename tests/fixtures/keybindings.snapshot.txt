@@ -133,6 +133,7 @@ stock | SUPER+ALT+TAB | Next window in group | changegroupactive f -> group.next
 stock | SUPER+ALT+SHIFT+TAB | Previous window in group | changegroupactive b -> group.prev()
 stock | ALT+TAB | Cycle windows | exec bar-ctl popup window-switcher next -> exec_cmd("bar-ctl popup window-switcher next")
 stock | ALT+SHIFT+TAB | Cycle windows (reverse) | exec bar-ctl popup window-switcher prev -> exec_cmd("bar-ctl popup window-switcher prev")
+stock | ALT+ALT_L | Select highlighted window | exec bar-ctl popup window-switcher commit -> exec_cmd("bar-ctl popup window-switcher commit") {"ignore_mods":true,"release":true}
 stock | SUPER+SHIFT+K | Settings | exec settings --tab keyboard & -> exec_cmd("settings --tab keyboard &")
 stock | SUPER+CTRL+X | Toggle dictation | exec dictation-toggle -> exec_cmd("dictation-toggle")
 stock | SUPER+ESCAPE | System menu | exec powermenu -> exec_cmd("powermenu")
