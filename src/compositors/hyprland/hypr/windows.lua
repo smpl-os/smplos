@@ -229,7 +229,7 @@ hl.window_rule({
 })
 
 local smpl_bar_popups =
-    "^smpl-bar:(quick-settings|usb|workspace-overview|keypad-cheatsheet|tray-menu|identify(:.*)?)$"
+    "^smpl-bar:(quick-settings|usb|workspace-overview|window-switcher|keypad-cheatsheet|tray-menu|identify(:.*)?)$"
 hl.window_rule({
     match = { class = "^(smpl-bar)$" },
     float = true, pin = true, no_shadow = true, border_size = 0,
@@ -250,9 +250,13 @@ hl.window_rule({
     stay_focused = true,
 })
 hl.window_rule({
+    match = { class = "^(smpl-bar)$", title = "^smpl-bar:window-switcher$" },
+    stay_focused = true,
+})
+hl.window_rule({
     match = {
         class = "^(smpl-bar)$",
-        title = "^smpl-bar:(workspace-overview|keypad-cheatsheet|identify(:.*)?)$",
+        title = "^smpl-bar:(workspace-overview|window-switcher|keypad-cheatsheet|identify(:.*)?)$",
     },
     center = true,
 })

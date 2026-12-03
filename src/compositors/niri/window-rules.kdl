@@ -123,6 +123,14 @@ window-rule {
 }
 
 window-rule {
+    match app-id="^smpl-bar$" title="^smpl-bar:window-switcher$"
+    open-floating true
+    focus-ring { off; }
+    border { off; }
+    shadow { off; }
+}
+
+window-rule {
     match app-id="^smpl-bar$" title="^smpl-bar:(workspace-overview|keypad-cheatsheet|identify(:.*)?)$"
     open-floating true
     open-focused false

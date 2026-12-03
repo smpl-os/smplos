@@ -131,8 +131,8 @@ stock | SUPER+ALT+UP | Move window to group on top | moveintogroup u -> group.mo
 stock | SUPER+ALT+DOWN | Move window to group on bottom | moveintogroup d -> group.move_window({"direction":"down"})
 stock | SUPER+ALT+TAB | Next window in group | changegroupactive f -> group.next()
 stock | SUPER+ALT+SHIFT+TAB | Previous window in group | changegroupactive b -> group.prev()
-stock | ALT+TAB | Cycle windows | windowcycle -> <function>
-stock | ALT+SHIFT+TAB | Cycle windows (reverse) | windowcycle prev -> <function>
+stock | ALT+TAB | Cycle windows | exec bar-ctl popup window-switcher next -> exec_cmd("bar-ctl popup window-switcher next")
+stock | ALT+SHIFT+TAB | Cycle windows (reverse) | exec bar-ctl popup window-switcher prev -> exec_cmd("bar-ctl popup window-switcher prev")
 stock | SUPER+SHIFT+K | Settings | exec settings --tab keyboard & -> exec_cmd("settings --tab keyboard &")
 stock | SUPER+CTRL+X | Toggle dictation | exec dictation-toggle -> exec_cmd("dictation-toggle")
 stock | SUPER+ESCAPE | System menu | exec powermenu -> exec_cmd("powermenu")
