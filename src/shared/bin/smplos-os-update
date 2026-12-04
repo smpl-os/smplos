@@ -703,6 +703,10 @@ sync_hypr_configs() {
         return 1
     }
 
+    # Record user-owned settings before anything is rewritten, restore after.
+    local settings_tool="$SMPLOS_REPO/src/shared/bin/smplos-user-settings"
+    [[ -x "$settings_tool" ]] && as_invoker python3 "$settings_tool" capture || true
+
     as_invoker mkdir -p "$hypr_dst"
     local n_updated=0 n_new=0 n_total=0
 
@@ -771,6 +775,7 @@ sync_hypr_configs() {
     for src in "${entrypoints[@]}"; do
         _sync_hypr_file "$src" "$hypr_dst/${src##*/}"
     done
+    [[ -x "$settings_tool" ]] && as_invoker python3 "$settings_tool" apply || true
 
     if [[ $((n_new + n_updated)) -gt 0 ]]; then
         ok "$n_updated config(s) updated, $n_new new config(s) synced ($n_total total)"

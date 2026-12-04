@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Versioned store for user-owned settings that updates must never lose.
+
+capture  record user-owned values from the live config files into the store
+apply    write stored values back into the live config files
+
+The store (~/.config/smplos/settings.json) is owned by smplOS, carries a
+schema_version, preserves unknown keys and is written atomically after a
+rolling backup. Hyprland config syntax can change without touching it.
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+SCHEMA = 1
+HOME = Path(os.environ.get("HOME", "~")).expanduser()
+STORE = Path(os.environ.get("SMPLOS_SETTINGS_STORE", HOME / ".config/smplos/settings.json"))
+INPUT_CONF = Path(os.environ.get("SMPLOS_INPUT_CONF", HOME / ".config/hypr/input.conf"))
+BACKUPS = Path(os.environ.get("SMPLOS_SETTINGS_BACKUPS", HOME / ".local/state/smplos/backups/settings"))
+KEEP = 10
+KB_KEYS = ("kb_layout", "kb_variant", "kb_options")
+KB_LINE = re.compile(r"^(\s*)(kb_layout|kb_variant|kb_options)(\s*=)(.*)$")
+VALID = re.compile(r"^[-_\w:,]*$")
+
+
+def log(message):
+    print(f"smplos-user-settings: {message}", file=sys.stderr)
+
+
+def migrate(data):
+    """Upgrade older stores one version at a time; unknown keys are kept."""
+    version = data.get("schema_version", 0)
+    if not isinstance(version, int) or version > SCHEMA:
+        raise ValueError(f"unsupported schema_version {version!r}")
+    if version < 1:
+        data.setdefault("keyboard", {})
+    data["schema_version"] = SCHEMA
+    return data
+
+
+def load():
+    try:
+        data = json.loads(STORE.read_text())
+    except FileNotFoundError:
+        return migrate({})
+    except (OSError, ValueError) as error:
+        log(f"ignoring unreadable store ({error})")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        try:
+            shutil.copy2(STORE, STORE.with_name(f"settings.json.corrupt-{stamp}"))
+        except OSError:
+            pass
+        return migrate({})
+    if not isinstance(data, dict):
+        return migrate({})
+    return migrate(data)
+
+
+def backup(path):
+    if not path.is_file():
+        return
+    BACKUPS.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, BACKUPS / f"{path.name}.{time.strftime('%Y%m%d-%H%M%S')}")
+    old = sorted(BACKUPS.glob(f"{path.name}.*"))[:-KEEP]
+    for item in old:
+        item.unlink(missing_ok=True)
+
+
+def atomic_write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def read_input_conf():
+    """kb_* values from input.conf; invalid or absent values are skipped."""
+    try:
+        lines = INPUT_CONF.read_text().splitlines()
+    except OSError:
+        return {}
+    values = {}
+    for line in lines:
+        match = KB_LINE.match(re.sub(r"\s+#.*$", "", line))
+        if match and VALID.match(match.group(4).strip()):
+            values[match.group(2)] = match.group(4).strip()
+    return values
+
+
+def capture():
+    live = read_input_conf()
+    if "kb_layout" not in live or not live["kb_layout"]:
+        log("no keyboard layout in input.conf; store unchanged")
+        return 0
+    data = load()
+    keyboard = data["keyboard"]
+    updated = {key: live[key] for key in KB_KEYS if key in live}
+    if all(keyboard.get(key) == value for key, value in updated.items()):
+        return 0
+    backup(STORE)
+    keyboard.update(updated)
+    atomic_write(STORE, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    log(f"captured keyboard layout {keyboard['kb_layout']!r}")
+    return 0
+
+
+def apply():
+    keyboard = load()["keyboard"]
+    wanted = {key: keyboard[key] for key in KB_KEYS
+              if isinstance(keyboard.get(key), str) and VALID.match(keyboard[key])}
+    if not wanted.get("kb_layout") or not INPUT_CONF.is_file():
+        return 0
+    lines = INPUT_CONF.read_text().splitlines()
+    seen = set()
+    out = []
+    for line in lines:
+        match = KB_LINE.match(line)
+        if match and match.group(2) in wanted:
+            key = match.group(2)
+            seen.add(key)
+            line = f"{match.group(1)}{key}{match.group(3)} {wanted[key]}".rstrip()
+        out.append(line)
+    if "kb_layout" not in seen:
+        log("input.conf has no kb_layout line; leaving it alone")
+        return 0
+    text = "\n".join(out) + "\n"
+    if text == INPUT_CONF.read_text():
+        return 0
+    backup(INPUT_CONF)
+    atomic_write(INPUT_CONF, text)
+    log(f"restored keyboard layout {wanted['kb_layout']!r} into input.conf")
+    return 0
+
+
+def main(argv):
+    commands = {"capture": capture, "apply": apply}
+    if len(argv) != 2 or argv[1] not in commands:
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        return commands[argv[1]]()
+    except Exception as error:  # an update must never fail because of this
+        log(f"{argv[1]} failed: {error}")
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
