@@ -98,6 +98,18 @@ mv ~/.config/hypr/hyprland.conf.disabled ~/.config/hypr/hyprland.conf
   preferences"; pinned by `IdleSettingsContractTests`). Screen off always wins
   over the lock screen: `lock-screen` never wakes a sleeping display
   (`LockScreenTests`).
+* **Lock screen clock**: the clock and date hop clockwise between six spots
+  every `$clock_hop` seconds (default 10) so no panel pixel stays lit for hours.
+  hyprlock labels cannot move, so `hyprlock.conf` has one label per spot, and
+  `smplos-lock-clock SLOT COUNT HOP` prints the time in the label whose slot is
+  current and a no-break space in the others. Never make a hidden label empty
+  or a plain space: hyprlock keeps the previous picture when the text renders to
+  nothing. Keep COUNT equal to the number of labels, and the spots clear of the
+  password field. Every label re-runs its command each `$clock_tick` ms
+  (default 2000, must divide the hop), about 3 ms per run, six labels per
+  monitor: roughly 1% of one core per monitor while locked and nothing
+  otherwise. The clock can be up to one tick late. Pinned by `LockClockTests`
+  (`tests/test_lock_clock.py`).
 * **Session services**: hypridle, voxtype and the XR watcher are
   `WantedBy=graphical-session.target`. Hyprland starts without a session
   manager, so both autostart trees run `smplos-session-services`, which
