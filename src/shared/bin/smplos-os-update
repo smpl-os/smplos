@@ -962,6 +962,14 @@ post_deploy() {
     # so later switches update only theme.name and keep deploying the old colors.
     if smplos_have_session; then
         smplos_run_as_user theme-set "${theme_args[@]}" "$current_theme" || failed=1
+        # A running bar keeps serving its replaced (deleted) binary and its
+        # clicks go dead; retire it so ensure starts the new one.
+        local app
+        for app in "${UPDATED_APP_BINS[@]}"; do
+            [[ "$app" == smpl-bar ]] || continue
+            smplos_run_as_user pkill -TERM -x smpl-bar || true
+            sleep 1
+        done
         smplos_run_as_user bar-ctl ensure || failed=1
     else
         as_invoker theme-set "${theme_args[@]}" "$current_theme" || failed=1
