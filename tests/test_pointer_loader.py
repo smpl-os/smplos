@@ -349,7 +349,8 @@ class UpdateGuardTests(unittest.TestCase):
         updater, checker = protected_by_os_update(), protected_by_update_check()
         self.assertIn("pointer.conf", updater)
         self.assertIn("pointer.conf", checker)
-        self.assertEqual(updater, checker,
+        # input.conf is merged by the updater (user kb_* keys kept), not skipped.
+        self.assertEqual(updater, checker - {"input.conf"},
                          "smplos-os-update and smplos-update-check must protect the same files")
 
     def test_sync_installs_the_loader_but_never_touches_pointer_conf(self):
