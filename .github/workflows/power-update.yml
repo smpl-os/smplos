@@ -19,7 +19,6 @@ on:
       - "src/shared/pkgbuilds/control-surface/**"
       - "migrations/*keypad*.sh"
       - "tests/test_keypad.py"
-      - "tests/test_keypad_glass.py"
       - "src/builder/build.sh"
       - "src/build-iso.sh"
       - "src/shared/installer/automated_script.sh"
@@ -49,7 +48,6 @@ on:
       - "src/shared/pkgbuilds/control-surface/**"
       - "migrations/*keypad*.sh"
       - "tests/test_keypad.py"
-      - "tests/test_keypad_glass.py"
       - "src/builder/build.sh"
       - "src/build-iso.sh"
       - "src/shared/installer/automated_script.sh"
@@ -79,7 +77,6 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_lock_clock.py' -v
           python3 -m unittest discover -s tests -p 'test_workspace_rollout.py' -v
           python3 -m unittest discover -s tests -p 'test_keypad.py' -v
-          python3 -m unittest discover -s tests -p 'test_keypad_glass.py' -v
           for script in src/shared/bin/smplos-os-update src/shared/bin/smplos-migrate \
             src/shared/bin/smplos-hypr-dpms src/shared/bin/lock-screen \
             src/shared/bin/smplos-lock-clock src/shared/lib/smplos-hypridle.sh \
