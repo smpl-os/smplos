@@ -24,7 +24,7 @@ APPS = (
 XR_SCRIPTS = {"xrctl", "xr-game", "xr-glasses-hotplugd"}
 USER_HYPR = {
     "monitors.conf", "pointer.conf", "hypridle.conf", "bindings.conf", "messenger-bindings.conf",
-    "theme.conf", "hyprlock-theme.conf",
+    "theme.conf", "hyprlock-theme.conf", "input.conf",
 }
 STACK = re.compile(
     r"^(linux(?:-lts|-zen|-hardened|-surface)?(?:-headers)?|linux-firmware.*|"
