@@ -74,6 +74,38 @@ class KeyboardLayoutSyncTests(unittest.TestCase):
                 "kb_options = compose:caps,grp:alt_space_toggle,altwin:menu_win",
             )
 
+    def test_alt_shift_layout_binds_and_toggle_script(self):
+        binds = (ROOT / "src/shared/configs/smplos/bindings.conf").read_text()
+        for line in (
+            "bindnd = ALT, SHIFT_L, Arm layout switch, exec, layout-toggle arm",
+            "bindrndi = ALT, SHIFT_L, Switch keyboard layout, exec, layout-toggle fire",
+            "bindrndi = ALT, ALT_L, Switch keyboard layout, exec, layout-toggle fire",
+            "bindd = ALT, TAB, Cycle windows, exec, layout-toggle tab next",
+            "bindd = ALT SHIFT, TAB, Cycle windows (reverse), exec, layout-toggle tab prev",
+        ):
+            self.assertIn(line, binds)
+        script = ROOT / "src/shared/bin/layout-toggle"
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            log = Path(tmp) / "calls"
+            for name in ("hyprctl", "bar-ctl"):
+                stub = bin_dir / name
+                stub.write_text(f'#!/bin/bash\necho "{name} $*" >> {log}\n')
+                stub.chmod(0o755)
+            env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "XDG_RUNTIME_DIR": tmp}
+
+            def run(*args):
+                subprocess.run([str(script), *args], env=env, check=True)
+
+            run("fire")
+            self.assertFalse(log.exists())
+            run("arm"); run("fire"); run("fire")
+            self.assertEqual(log.read_text().strip(), "hyprctl switchxkblayout all next")
+            log.unlink()
+            run("arm"); run("tab", "prev"); run("fire")
+            self.assertEqual(log.read_text().strip(), "bar-ctl popup window-switcher prev")
+
 
 if __name__ == "__main__":
     unittest.main()
