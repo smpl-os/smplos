@@ -49,11 +49,11 @@ end
             "input {\n"
             " kb_layout = us,us\n"
             " kb_variant = ,rus\n"
-            " kb_options = ctrl:nocaps,grp:alt_shift_toggle\n"
+            " kb_options = ctrl:nocaps,grp:alt_space_toggle\n"
             "}\n"
         )
         self.assertEqual(events, [
-            "1", "us,us", ",rus", "ctrl:nocaps,grp:alt_shift_toggle",
+            "1", "us,us", ",rus", "ctrl:nocaps,grp:alt_space_toggle",
         ])
 
     def test_invalid_layout_never_reaches_hyprland(self):
@@ -61,7 +61,7 @@ end
             "input {\n"
             " kb_layout = us,ru'});os.execute('bad\n"
             " kb_variant = ,phonetic\n"
-            " kb_options = grp:alt_shift_toggle\n"
+            " kb_options = grp:alt_space_toggle\n"
             "}\n"
         )
         self.assertEqual(events, ["0"])

@@ -104,12 +104,12 @@ if [[ -n "${SMPLOS_EXTRA_LAYOUT:-}" ]]; then
   if [[ -f "$input_conf" ]]; then
     sed -i "s/^    kb_layout = .*/    kb_layout = ${layouts}/" "$input_conf"
     sed -i "s/^    kb_variant = .*/    kb_variant = ${variants}/" "$input_conf"
-    # Do NOT add grp:alt_shift_toggle separately — kb-sync will set it on first
+    # Do NOT add grp:alt_space_toggle separately — kb-sync will set it on first
     # multi-layout boot. No Hyprland binding is needed.
     echo "    Hyprland input.conf updated"
   fi
 
-  # No Hyprland binding needed — grp:alt_shift_toggle in kb_options handles switching
+  # No Hyprland binding needed — grp:alt_space_toggle in kb_options handles switching
   # natively and instantly via the XKB input stack.
 fi
 

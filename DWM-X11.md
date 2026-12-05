@@ -497,7 +497,7 @@ xidlehook --not-when-audio \
 automount-watch &
 
 # Keyboard
-setxkbmap -option compose:caps,grp:alt_shift_toggle
+setxkbmap -option compose:caps,grp:alt_space_toggle
 
 # Cursor
 xsetroot -cursor_name left_ptr
@@ -525,7 +525,7 @@ export XDG_CURRENT_DESKTOP=dwm
 ```
 input {
     kb_layout = us
-    kb_options = compose:caps, grp:alt_shift_toggle
+    kb_options = compose:caps, grp:alt_space_toggle
     repeat_rate = 50
     repeat_delay = 300
     follow_mouse = 0
@@ -537,7 +537,7 @@ input {
 
 ```bash
 # In autostart.sh or /etc/X11/xorg.conf.d/
-setxkbmap -layout us -option compose:caps,grp:alt_shift_toggle
+setxkbmap -layout us -option compose:caps,grp:alt_space_toggle
 xset r rate 300 50   # delay, rate
 
 # Touchpad (via xorg.conf.d snippet)

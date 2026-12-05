@@ -55,8 +55,23 @@ class KeyboardLayoutSyncTests(unittest.TestCase):
             self.assertEqual(result.returncode, 124)
             expression = calls.read_text()
             self.assertIn(
-                "kb_options='ctrl:nocaps,altwin:menu_win,grp:alt_shift_toggle'",
+                "kb_options='ctrl:nocaps,altwin:menu_win,grp:alt_space_toggle'",
                 expression,
+            )
+
+    def test_update_migrates_alt_shift_toggle_and_keeps_menu_win(self):
+        script = (Path(__file__).resolve().parents[1] / "src/shared/bin/smplos-os-update").read_text()
+        body = script.split("_merge_input_conf() {", 1)[1].split("\n    }\n", 1)[0]
+        seds = [l.strip() for l in body.splitlines() if l.strip().startswith("sed -i")]
+        self.assertEqual(len(seds), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            merged = Path(tmp) / "input.conf"
+            merged.write_text("    kb_options = compose:caps,grp:alt_shift_toggle\n")
+            for sed in seds:
+                subprocess.run(["bash", "-c", sed], env={"merged": str(merged), "PATH": "/usr/bin:/bin"}, check=True)
+            self.assertEqual(
+                merged.read_text().strip(),
+                "kb_options = compose:caps,grp:alt_space_toggle,altwin:menu_win",
             )
 
 

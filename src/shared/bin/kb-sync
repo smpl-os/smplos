@@ -27,7 +27,7 @@ options=$(sed -n 's/^\s*kb_options\s*=\s*//p' "$INPUT_CONF" | head -n1)
 layouts="${layouts//[[:space:]]/}"
 variants="${variants//[[:space:]]/}"
 options="${options//[[:space:]]/}"
-switch_option="grp:alt_shift_toggle"
+switch_option="grp:alt_space_toggle"
 options="${options//,$switch_option/}"
 options="${options//$switch_option,/}"
 options="${options//$switch_option/}"

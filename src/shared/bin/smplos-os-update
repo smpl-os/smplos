@@ -720,6 +720,9 @@ sync_hypr_configs() {
             "$dst" "$src" > "$merged"
         # Menu-as-Super (Menu+Arrow shortcuts) is part of the OS shortcut
         # contract; a layout change in Settings must not drop it.
+        # grp:alt_shift_toggle makes xkb swallow Shift while Alt is held, which
+        # breaks Alt+Shift+Tab (reverse app switch); Alt+Space toggles instead.
+        sed -i 's/grp:alt_shift_toggle/grp:alt_space_toggle/' "$merged"
         sed -i -E '/^[[:space:]]*kb_options[[:space:]]*=/{/altwin:menu_win/!s/[[:space:]]*$/,altwin:menu_win/;s/=[[:space:]]*,altwin/= altwin/}' "$merged"
         if ! cmp -s "$merged" "$dst"; then
             copy_user_config "$merged" "$dst"

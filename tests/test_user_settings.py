@@ -4,7 +4,7 @@ from pathlib import Path
 
 TOOL = Path(__file__).resolve().parents[1] / "src/shared/bin/smplos-user-settings"
 STOCK = "input {\n    kb_layout = us\n    kb_variant =\n    kb_options = ctrl:nocaps\n    follow_mouse = 2\n}\n"
-USER = "input {\n    kb_layout = us,ru\n    kb_variant = ,phonetic\n    kb_options = grp:alt_shift_toggle\n}\n"
+USER = "input {\n    kb_layout = us,ru\n    kb_variant = ,phonetic\n    kb_options = grp:alt_space_toggle\n}\n"
 
 
 class UserSettings(unittest.TestCase):
