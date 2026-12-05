@@ -1,15 +1,18 @@
 #!/bin/bash
 # Windows-style Alt+Shift layout toggle. XKB's grp:alt_shift_toggle swallows
-# Shift while Alt is held (breaking Alt+Shift+Tab), so Hyprland binds the
-# release of the Alt/Shift pair instead and calls this script.
-#   layout-toggle            toggle the layout unless Alt+Tab was just used
-#   layout-toggle tab next|prev   mark Alt+Tab use, then drive the switcher
-stamp="${XDG_RUNTIME_DIR:-/tmp}/smplos-alt-tab"
-if [[ "${1:-}" == tab ]]; then
-    : > "$stamp"
-    exec bar-ctl popup window-switcher "${2:-next}"
-fi
-if [[ -e "$stamp" && $(( $(date +%s) - $(stat -c %Y "$stamp") )) -lt 2 ]]; then
-    exit 0
-fi
-exec hyprctl switchxkblayout all next
+# Shift while Alt is held (breaking Alt+Shift+Tab), so Hyprland binds drive it:
+#   layout-toggle arm        Shift pressed while Alt held
+#   layout-toggle tab N|P    Alt+Tab: cancel the arm, drive the switcher
+#   layout-toggle fire       Alt or Shift released: toggle if still armed
+d="${XDG_RUNTIME_DIR:-/tmp}"
+arm="$d/smplos-layout-armed"
+case "${1:-}" in
+    arm) : > "$arm" ;;
+    tab) rm -f "$arm"; exec bar-ctl popup window-switcher "${2:-next}" ;;
+    fire)
+        [[ -e "$arm" ]] || exit 0
+        fresh=$(( $(date +%s) - $(stat -c %Y "$arm") < 5 ))
+        rm -f "$arm"
+        (( fresh )) && exec hyprctl switchxkblayout all next ;;
+esac
+exit 0
