@@ -718,6 +718,9 @@ sync_hypr_configs() {
         awk 'NR==FNR { if ($0 ~ /^[[:space:]]*kb_(layout|variant|options)[[:space:]]*=/) { k=$0; sub(/^[[:space:]]*/,"",k); sub(/[[:space:]]*=.*/,"",k); keep[k]=$0 } next }
              { k=$0; sub(/^[[:space:]]*/,"",k); sub(/[[:space:]]*=.*/,"",k); if ($0 ~ /^[[:space:]]*kb_(layout|variant|options)[[:space:]]*=/ && (k in keep)) print keep[k]; else print }' \
             "$dst" "$src" > "$merged"
+        # Menu-as-Super (Menu+Arrow shortcuts) is part of the OS shortcut
+        # contract; a layout change in Settings must not drop it.
+        sed -i -E '/^[[:space:]]*kb_options[[:space:]]*=/{/altwin:menu_win/!s/[[:space:]]*$/,altwin:menu_win/;s/=[[:space:]]*,altwin/= altwin/}' "$merged"
         if ! cmp -s "$merged" "$dst"; then
             copy_user_config "$merged" "$dst"
             ((n_updated++)) || true
