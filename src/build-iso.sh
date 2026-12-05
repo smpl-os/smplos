@@ -419,6 +419,7 @@ build_custom_packages() {
         if [[ -n "$gh_owner" && -n "$gh_repo" ]]; then
             local latest
             release_json=$(curl -fsSL "https://api.github.com/repos/${gh_owner}/${gh_repo}/releases/latest" 2>/dev/null || true)
+            [[ -n "$release_json" ]] && release_json=$(_gh_release_with_package "${gh_owner}/${gh_repo}" "$release_json")
             latest=$(grep -oP '"tag_name"\s*:\s*"\Kv?[^"]+' <<< "$release_json" | sed 's/^v//' || true)
             if [[ -n "$latest" && "$latest" != "$pkgver" ]]; then
                 log_info "GitHub has $pkg $latest (PKGBUILD says $pkgver) — will rebuild"
@@ -700,6 +701,29 @@ _gh_api() {
     [[ -n "$_gh_json" ]]
 }
 
+# Newest release can be published before its CI assets exist; fall back to the
+# newest stable release that carries a package. Prints the release JSON.
+_gh_release_with_package() {
+    local repo="$1" latest_json="$2"
+    if grep -q "x86_64.pkg.tar.zst" <<< "$latest_json"; then
+        printf '%s' "$latest_json"
+        return 0
+    fi
+    local complete
+    complete=$(curl -fsSL --connect-timeout 15 --max-time 30 \
+        "https://api.github.com/repos/${repo}/releases?per_page=10" 2>/dev/null |
+        python3 -c 'import json,sys
+for r in json.load(sys.stdin):
+    if not r.get("draft") and not r.get("prerelease") and any(a["name"].endswith("x86_64.pkg.tar.zst") for a in r.get("assets", [])):
+        print(json.dumps(r)); break' 2>/dev/null || true)
+    if [[ -n "$complete" ]]; then
+        log_warn "$repo: latest release has no package assets; using newest complete release" >&2
+        printf '%s' "$complete"
+    else
+        printf '%s' "$latest_json"
+    fi
+}
+
 download_prebuilt_apps() {
     local cache_dir="$PROJECT_ROOT/.cache/app-binaries"
     local fallback_dir="$PROJECT_ROOT/build/prebuilt-apps"
@@ -843,6 +867,7 @@ Place the complete release bundle in build/prebuilt-apps/ or retry online."
     [[ -f "$nemo_ver_file" ]] && cached_nemo_ver=$(cat "$nemo_ver_file")
 
     if _gh_api "https://api.github.com/repos/smpl-os/nemo-smpl/releases/latest"; then
+        _gh_json=$(_gh_release_with_package smpl-os/nemo-smpl "$_gh_json")
         remote_nemo_ver=$(echo "$_gh_json" | grep -oP '"tag_name"\s*:\s*"\K[^"]+' || true)
 
         if [[ -n "$remote_nemo_ver" ]]; then
