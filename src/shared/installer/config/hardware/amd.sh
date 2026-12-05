@@ -4,7 +4,7 @@
 # from the bundled offline repo.  Runs during post-install while pacman.conf
 # still points to the offline mirror — no internet required.
 
-AMD="$(lspci 2>/dev/null | grep -iE '(VGA|3D|Display).*(AMD|ATI|Radeon)|(AMD|ATI|Radeon).*(VGA|3D|Display)')"
+AMD="$(lspci 2>/dev/null | grep -iE '(VGA|3D|Display).*\b(AMD|ATI|Radeon)\b|\b(AMD|ATI|Radeon)\b.*(VGA|3D|Display)')"
 
 if [[ -z "$AMD" ]]; then
     echo "  [GPU] No AMD GPU detected, skipping"
