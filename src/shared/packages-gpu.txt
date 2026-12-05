@@ -43,6 +43,12 @@ vulkan-radeon
 lib32-vulkan-radeon
 libva-mesa-driver
 
+# ── AMD Strix Halo AI host support (amd.sh, gfx1151 APUs only) ───────────────
+# Container runtime + Vulkan diagnostics; ROCm/vLLM/ComfyUI run in containers.
+podman
+distrobox
+vulkan-tools
+
 # ── Intel (HD Graphics / Iris / UHD / Xe / all Intel iGPUs) ─────────────────
 # vulkan-intel: Intel ANV Vulkan driver (Broadwell+ required by Hyprland).
 # intel-media-driver: VAAPI iHD backend for HD/UHD/Iris/Xe (Broadwell+).
