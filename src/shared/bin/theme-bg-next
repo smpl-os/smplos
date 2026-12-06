@@ -8,6 +8,7 @@ THEME_BACKGROUNDS="$HOME/.config/smplos/current/theme/backgrounds/"
 USER_BACKGROUNDS="$HOME/.config/smplos/backgrounds/$THEME_NAME/"
 FALLBACK_BACKGROUNDS="$HOME/Pictures/Wallpapers/"
 CURRENT_BG_LINK="$HOME/.config/smplos/current/background"
+CUSTOM_BG_FILE="$HOME/.config/smplos/wallpaper.custom"
 
 set_wallpaper() {
   if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
@@ -24,6 +25,18 @@ set_wallpaper() {
   fi
   # No display (install/chroot) — skip wallpaper silently
 }
+
+# A wallpaper chosen in Settings survives theme changes until it is cleared.
+# `--random` ignores it and picks from the theme (used by theme-bg-set --clear).
+if [[ "${1:-}" != "--random" && -s "$CUSTOM_BG_FILE" ]]; then
+  _custom=$(head -n1 "$CUSTOM_BG_FILE")
+  if [[ -f "$_custom" ]]; then
+    mkdir -p "$(dirname "$CURRENT_BG_LINK")"
+    ln -snf "$_custom" "$CURRENT_BG_LINK"
+    set_wallpaper -i "$CURRENT_BG_LINK" -m fill
+    exit 0
+  fi
+fi
 
 # Gather background images — theme-specific dirs only, fallback only if empty
 _bg_dirs=()

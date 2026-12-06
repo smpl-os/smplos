@@ -145,9 +145,14 @@ failed=()
 declare -A failure_reasons=()
 for unit in "${units[@]}"; do
     unit_ready "$unit" && continue
-    if ! device_for_service "$unit" >/dev/null && condition_skipped "$unit"; then
+    # A skipped hypridle is a real failure (its condition is WAYLAND_DISPLAY,
+    # i.e. a missing environment), not an optional absent binary.
+    if ! device_for_service "$unit" >/dev/null && condition_skipped "$unit" \
+        && [[ " ${ALWAYS_REPORT[*]} " != *" $unit "* ]]; then
         continue
     fi
+    [[ "$unit" == hypridle.service ]] \
+        && sc import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_RUNTIME_DIR 2>/dev/null
     log "$unit is $(prop "$unit" ActiveState); restarting"
     sc restart "$unit" 2>>"$LOG"
     sleep "${SMPLOS_SESSION_RETRY:-2}"

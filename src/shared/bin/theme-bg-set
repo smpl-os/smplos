@@ -1,0 +1,37 @@
+#!/bin/bash
+# Set the desktop wallpaper: theme-bg-set FILE | --clear | --status
+# FILE is copied into ~/.local/share/smplos/wallpapers so it survives the
+# source being moved; theme-bg-next then keeps using it across theme changes.
+# --clear drops the choice and returns to the theme's own backgrounds.
+set -euo pipefail
+
+CUSTOM_BG_FILE="$HOME/.config/smplos/wallpaper.custom"
+STORE="$HOME/.local/share/smplos/wallpapers"
+
+die() { echo "theme-bg-set: $*" >&2; exit 1; }
+
+case "${1:-}" in
+  --clear)
+    rm -f "$CUSTOM_BG_FILE"
+    exec theme-bg-next --random ;;
+  --status)
+    [[ -s "$CUSTOM_BG_FILE" ]] && head -n1 "$CUSTOM_BG_FILE"
+    exit 0 ;;
+  ""|-*) die "usage: theme-bg-set FILE | --clear | --status" ;;
+esac
+
+src=$(readlink -f -- "$1" 2>/dev/null) || die "cannot resolve $1"
+[[ -f "$src" ]] || die "not a file: $1"
+case "${src,,}" in
+  *.jpg|*.jpeg|*.png|*.webp) ;;
+  *) die "unsupported image type (use jpg, png or webp)" ;;
+esac
+
+mkdir -p "$STORE" "$(dirname "$CUSTOM_BG_FILE")"
+dest="$STORE/$(basename "$src")"
+if [[ "$src" != "$dest" ]]; then
+  cp -f -- "$src" "$dest.tmp" && mv -f -- "$dest.tmp" "$dest"
+fi
+printf '%s\n' "$dest" >"$CUSTOM_BG_FILE.tmp"
+mv -f "$CUSTOM_BG_FILE.tmp" "$CUSTOM_BG_FILE"
+exec theme-bg-next
