@@ -254,7 +254,7 @@ smplOS ships in focused editions that **stack on top of each other**. Pick the o
 | `-p` | **Productivity** | Office & workflow | LibreOffice, KeePassXC |
 | `-c` | **Creators** | Design & media | OBS, Kdenlive, GIMP |
 | `-m` | **Communication** | Chat & calls | Discord, Signal, Slack |
-| `-d` | **Development** | Developer tools | VSCode, LazyVim (neovim), lazygit |
+| `-d` | **Development** | Developer tools | OpenChamber, LazyVim (neovim), lazygit |
 | `-a` | **AI** | AI tools | Ollama, open-webui |
 
 Build with any combination:
@@ -714,7 +714,7 @@ src/
     productivity/           Productivity — LibreOffice, KeePassXC
     creators/               Creators — OBS, Kdenlive, GIMP
     communication/          Communication — Discord, Signal, Slack
-    development/            Development — VSCode, LazyVim, lazygit
+    development/            Development — OpenChamber, LazyVim, lazygit
     ai/                     AI — Ollama, open-webui
 
   installer/                smplOS interactive installer (smplos-install)
@@ -1047,7 +1047,7 @@ Editions (stackable):
     -p, --productivity      Office & workflow (LibreOffice, KeePassXC)
     -c, --creators          Design & media (OBS, Kdenlive, GIMP)
     -m, --communication     Chat & calls (Discord, Signal, Slack)
-    -d, --development       Developer tools (VSCode, LazyVim, lazygit)
+    -d, --development       Developer tools (OpenChamber, LazyVim, lazygit)
     -a, --ai                AI tools (Ollama, open-webui)
     --all                   All editions (equivalent to -p -c -m -d -a)
 

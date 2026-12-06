@@ -96,7 +96,7 @@ Editions (stackable):
     -p, --productivity      Office & workflow (LibreOffice, KeePassXC, etc.)
     -c, --creators          Design & media (OBS, Kdenlive, GIMP)
     -m, --communication     Chat & calls (Discord, Signal, Slack, etc.)
-    -d, --development       Developer tools (VSCode, LazyVim, lazygit)
+    -d, --development       Developer tools (OpenChamber, LazyVim, lazygit)
     -a, --ai                AI tools (ollama, etc.)
     --all                   All editions (equivalent to -p -c -m -d -a)
 

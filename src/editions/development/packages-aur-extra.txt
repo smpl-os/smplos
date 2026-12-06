@@ -1,2 +1,2 @@
 # smplOS Development Edition -- extra AUR packages
-visual-studio-code-bin
+openchamber-arch-bin

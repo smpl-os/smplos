@@ -245,7 +245,7 @@ if [[ -n "$default_wp" ]]; then
   cp "$default_wp" "$HOME/Pictures/Wallpapers/$(basename "$default_wp")"
 fi
 
-# Configure VS Code / VSCodium to use gnome-libsecret for credential storage
+# Configure any installed VS Code / VSCodium to use gnome-libsecret for credential storage
 # Without this, Electron may fail to auto-detect the keyring on Wayland
 for argv_dir in "$HOME/.vscode" "$HOME/.vscode-oss"; do
   mkdir -p "$argv_dir"
