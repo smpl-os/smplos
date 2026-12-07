@@ -873,8 +873,10 @@ class Audit:
             approved_available = versions[0].split(":")[-1].startswith(series[0] + ".")
             if not packages["hyprland"].split(":")[-1].startswith(series[0] + "."):
                 comparison = self.command("vercmp", packages["hyprland"], versions[0])
-                if (not approved_available or comparison is None or comparison.returncode
-                        or comparison.stdout.strip() != "-1"):
+                # Equal versions need no change: the protected stack is simply retained.
+                same = comparison is not None and not comparison.returncode and comparison.stdout.strip() == "0"
+                if not same and (not approved_available or comparison is None or comparison.returncode
+                                 or comparison.stdout.strip() != "-1"):
                     self.error("Installed Hyprland is outside the approved series; refusing an automatic downgrade")
                     return
             if not approved_available:

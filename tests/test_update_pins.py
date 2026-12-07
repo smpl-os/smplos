@@ -119,6 +119,13 @@ class PinPlanTests(unittest.TestCase):
                 self.assertEqual(self.plan().report["pin_plan"]["pins"], {})
                 self.assertNotIn("--ignore", self.previews[-1])
 
+    def test_installed_hyprland_beyond_the_series_but_equal_to_the_repo_is_retained(self):
+        self.fixture.packages["hyprland"] = "0.57.2-1"
+        self.available = "0.57.2-1"
+        report = self.plan().report
+        self.assertEqual(report["errors"], [])
+        self.assertIn("hyprland", report["pin_plan"]["pins"])
+
     def test_epoch_version_is_supported_but_unknown_policy_or_wrong_installed_series_is_not(self):
         self.available = "1:0.56.4-1"
         self.fixture.packages["hyprland"] = "1:0.56.2-1"
