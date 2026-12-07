@@ -8,9 +8,11 @@ case "$1" in on|off|--check) ;; *) die "invalid state: $1" ;; esac
 
 # Older hyprctl clients may reject eval themselves. In that case only a
 # positively identified pre-Lua running compositor permits the legacy form.
+# Hyprland 0.56 ignores `state=`: the call then TOGGLES each monitor, so "off"
+# could turn a sleeping screen back on. The key is `action=`.
 probe=$(timeout 3 hyprctl eval "assert(type(hl.dsp.dpms) == 'function')" 2>&1) || probe_status=$?
 if [[ "${probe_status:-0}" == 0 && "$probe" == ok ]]; then
-    command_args=("hl.dsp.dpms({state='$1'})")
+    command_args=("hl.dsp.dpms({action='$1'})")
 elif [[ "${probe_status:-0}" == 0 && "$probe" == "eval is only supported with the lua config manager" ]]; then
     command_args=(dpms "$1")
 else

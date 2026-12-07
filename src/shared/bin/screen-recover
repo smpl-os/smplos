@@ -5,7 +5,7 @@
 # automatically by hypridle's `on-resume` on the DPMS listener.
 #
 # WHAT THIS DOES (post-Hyprland-0.56.0):
-#   1. `hl.dsp.dpms({state='off'})` then `on` — forces a CRTC power cycle.
+#   1. `hl.dsp.dpms({action='off'})` then `on` — forces a CRTC power cycle.
 #   2. `hyprctl reload` — re-reads config, rebuilds monitor state.
 #   3. Second `dpms on` — belt-and-suspenders if the first was a no-op.
 #
@@ -64,10 +64,10 @@ fi
 
 # Step 1: DPMS off -> on cycle via Lua dispatcher
 log "step 1: dpms off -> on (Lua)"
-hyprctl dispatch "hl.dsp.dpms({state='off'})" 2>>"$LOG"
+hyprctl dispatch "hl.dsp.dpms({action='off'})" 2>>"$LOG"
 log "  dpms off -> $?"
 sleep 0.5
-hyprctl dispatch "hl.dsp.dpms({state='on'})" 2>>"$LOG"
+hyprctl dispatch "hl.dsp.dpms({action='on'})" 2>>"$LOG"
 log "  dpms on  -> $?"
 sleep 0.3
 
@@ -79,7 +79,7 @@ sleep 0.3
 
 # Step 3: belt-and-suspenders second DPMS on
 log "step 3: dpms on (retry)"
-hyprctl dispatch "hl.dsp.dpms({state='on'})" 2>>"$LOG"
+hyprctl dispatch "hl.dsp.dpms({action='on'})" 2>>"$LOG"
 log "  dpms on -> $?"
 
 # Nudge the user with a notification so they know a recovery ran (and, if

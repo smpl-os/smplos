@@ -459,7 +459,7 @@ sudo() {
                              (ROOT / "src/compositors/hyprland/hypr" / entrypoint).read_text())
 
     def test_runtime_helper_uses_running_provider_and_checks_reply(self):
-        for provider, expected in (("lua", "hl.dsp.dpms({state='off'})"),
+        for provider, expected in (("lua", "hl.dsp.dpms({action='off'})"),
                                    ("legacy", "dpms off"), ("old", "dpms off")):
             with self.subTest(provider=provider):
                 self.env["PROBE"] = provider
@@ -649,8 +649,8 @@ class LockScreenTests(unittest.TestCase):
     """
 
     SCRIPT = BIN / "lock-screen"
-    ON = "hl.dsp.dpms({state='on'})"
-    OFF = "hl.dsp.dpms({state='off'})"
+    ON = "hl.dsp.dpms({action='on'})"
+    OFF = "hl.dsp.dpms({action='off'})"
     STUBS = {
         "hyprctl": textwrap.dedent("""\
             #!/bin/bash

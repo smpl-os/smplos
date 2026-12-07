@@ -67,11 +67,11 @@ if [[ -n "$WAYLAND_DISPLAY" ]]; then
     if command -v hyprctl &>/dev/null; then
         log "post-unlock recovery: dpms off"
         sleep 0.2
-        hyprctl dispatch "hl.dsp.dpms({state='off'})" 2>>"$LOG"
+        hyprctl dispatch "hl.dsp.dpms({action='off'})" 2>>"$LOG"
         log "dpms off -> exit $?"
         sleep 0.4
         log "post-unlock recovery: dpms on (1st)"
-        hyprctl dispatch "hl.dsp.dpms({state='on'})" 2>>"$LOG"
+        hyprctl dispatch "hl.dsp.dpms({action='on'})" 2>>"$LOG"
         log "dpms on (1st) -> exit $?"
         sleep 0.2
         log "post-unlock recovery: hyprctl reload"
@@ -79,7 +79,7 @@ if [[ -n "$WAYLAND_DISPLAY" ]]; then
         log "reload -> exit $?"
         sleep 0.2
         log "post-unlock recovery: dpms on (2nd)"
-        hyprctl dispatch "hl.dsp.dpms({state='on'})" 2>>"$LOG"
+        hyprctl dispatch "hl.dsp.dpms({action='on'})" 2>>"$LOG"
         log "dpms on (2nd) -> exit $?"
     else
         log "hyprctl not in PATH — cannot run post-unlock recovery"
