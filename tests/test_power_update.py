@@ -1081,6 +1081,12 @@ class SessionServicesTests(unittest.TestCase):
         self.assertIn("restart control-surface.service", calls)
         self.assertIn("keypad app unavailable; retry Update OS", self.notified.read_text())
 
+    def test_missing_sync_databases_are_refreshed_before_the_pin_inventory(self):
+        text = (BIN / "smplos-update").read_text()
+        body = text.split("prepare_pacman_transaction() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(body.index("sync/core.db"), body.index("prepare_user_pin_guard"))
+        self.assertLess(body.index("pacman -Sy"), body.index("prepare_user_pin_guard"))
+
     def test_failure_reason_is_captured_before_stopping_the_failed_unit(self):
         result, _ = self.run_login(keypad=True, extra_units={
             "control-surface.service": {"active": False}}, BROKEN="control-surface.service",

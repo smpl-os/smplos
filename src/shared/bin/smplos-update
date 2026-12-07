@@ -856,6 +856,15 @@ detect_network() {
 prepare_pacman_transaction() {
     [[ "$NETWORK_OK" -eq 1 ]] || return 0
 
+    # A fresh install ships no sync databases; the hold inventory needs them.
+    if [[ ! -s /var/lib/pacman/sync/core.db ]]; then
+        echo "  Package databases are missing (fresh install); refreshing them first."
+        if ! sudo pacman -Sy --noconfirm; then
+            echo "  ERROR: could not download package databases (check internet/mirrors)."
+            return 1
+        fi
+    fi
+
     if ! prepare_user_pin_guard; then
         echo "  ERROR: cannot protect configured package/group holds before package cleanup."
         return 1
