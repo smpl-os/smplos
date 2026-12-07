@@ -1131,8 +1131,11 @@ class SessionServicesTests(unittest.TestCase):
         self.assertEqual(installed_polkit.stat().st_mode & 0o777, 0o644)
         # Reload only after a change; start in the running session each time.
         self.assertEqual(self.calls.read_text().splitlines(), [
-            "systemctl --user daemon-reload", "systemctl --user start smplos-session.target",
+            "systemctl --user daemon-reload",
+            "systemctl --user enable --now smplos-openchamber-theme.path",
+            "systemctl --user start smplos-session.target",
             "smplos-session-services --verify",
+            "systemctl --user enable --now smplos-openchamber-theme.path",
             "systemctl --user start smplos-session.target", "smplos-session-services --verify"])
         self.calls.unlink()
         subprocess.run(["bash", "-c", script], env=dict(env, SESSION="0"), check=True, timeout=10)

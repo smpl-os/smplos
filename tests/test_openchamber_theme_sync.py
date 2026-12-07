@@ -303,18 +303,14 @@ class OpenChamberThemeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     sync.targets(self.home)
 
-    def test_fresh_install_is_seeded_so_first_theme_applies(self):
+    def test_fresh_install_is_never_seeded(self):
         for path in (self.path, self.settings):
             path.unlink()
-        app = self.home / "openchamber"
-        app.write_bytes(b"")
-        with patch.dict(sync.os.environ, {"OPENCHAMBER_APP": str(app)}, clear=True), \
+        with patch.dict(sync.os.environ, {}, clear=True), \
                 patch.object(sync.Path, "home", return_value=self.home), \
                 patch.object(sync.sys, "argv", ["theme-set-openchamber"]):
             self.assertEqual(sync.main(), 0)
-        saved = json.loads(self.path.read_text())
-        self.assertEqual(saved["fields"]["themeId"]["surfaces"]["desktop"]["value"], "smplos-amber")
-        self.assertTrue((self.data / "themes/smplos-amber.json").exists())
+        self.assertFalse(self.path.exists())
 
     def test_override_replaces_default_and_preserves_real_instance(self):
         demo = self.home / "demo"

@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply the smplOS theme once OpenChamber creates its preferences
+
+[Path]
+PathChanged=%h/.config/openchamber/preferences.json
+PathChanged=%h/.config/openchamber/settings.json
+Unit=smplos-openchamber-theme.service
+
+[Install]
+WantedBy=default.target

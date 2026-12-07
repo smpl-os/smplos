@@ -1714,6 +1714,7 @@ BOOTLOGSVC
     mkdir -p "$user_wants"
     ln -sf ../smplos-app-cache.service "$user_wants/smplos-app-cache.service" 2>/dev/null || true
     ln -sf ../smplos-app-cache.path "$user_wants/smplos-app-cache.path" 2>/dev/null || true
+    ln -sf ../smplos-openchamber-theme.path "$user_wants/smplos-openchamber-theme.path" 2>/dev/null || true
 
     # Voxtype dictation daemon (systemd user service)
     # Service file lives in skel so it's available to all users.

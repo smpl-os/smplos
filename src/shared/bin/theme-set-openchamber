@@ -90,18 +90,6 @@ def targets(home):
     return list(dict.fromkeys(paths))
 
 
-def seed_fresh_install(home):
-    """A just-installed app has no preferences yet, so seed an empty document."""
-    app = Path(os.environ.get("OPENCHAMBER_APP", "/opt/OpenChamber/openchamber"))
-    if "OPENCHAMBER_DATA_DIR" in os.environ or (home / ".config/smplos/openchamber-data-dirs").exists():
-        return
-    directory = home / ".config/openchamber"
-    if not app.exists() or any((directory / n).exists() for n in ("settings.json", "preferences.json")):
-        return
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "preferences.json").write_bytes(b'{"version":1,"fields":{}}\n')
-
-
 def backup(home, path, content):
     root = home / ".local/state/smplos/openchamber-theme-backups"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -254,7 +242,6 @@ def main():
         return 1
     home = Path.home()
     try:
-        seed_fresh_install(home)
         directories = targets(home)
         if not directories:
             return 0
