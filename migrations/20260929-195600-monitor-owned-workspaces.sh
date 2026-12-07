@@ -23,5 +23,6 @@ fi
 
 smplos_run_as_user hyprctl reload config-only
 smplos_run_as_user workspace-ctl enroll
-smplos_run_as_user bar-ctl reload
+smplos_run_as_user bar-ctl reload ||
+    echo "  Warning: bar did not reload; run bar-ctl ensure after the update"
 echo "  Workspace scripts, monitor overview and saved preference are applied"

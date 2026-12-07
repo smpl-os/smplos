@@ -20,8 +20,14 @@ for directory in "${roots[@]}"; do
 done
 
 resource=/org/gtk/libgtk/theme/Adwaita/gtk-dark.css
-gresource list /usr/lib/libgtk-3.so.0 | grep -Fx "$resource" >/dev/null \
-  || die "GTK3's bundled Adwaita dark stylesheet is unavailable"
+# gresource ships in glib2-devel, which is not always installed; the resource
+# lives in libgtk-3 itself, so only verify it when the tool exists.
+if command -v gresource >/dev/null 2>&1; then
+  gresource list /usr/lib/libgtk-3.so.0 | grep -Fx "$resource" >/dev/null \
+    || die "GTK3's bundled Adwaita dark stylesheet is unavailable"
+else
+  [[ -r /usr/lib/libgtk-3.so.0 ]] || die "GTK3 is not installed"
+fi
 destination="$data_home/themes/Adwaita-dark/gtk-3.0/gtk.css"
 mkdir -p -- "${destination%/*}"
 temporary=$(mktemp "$destination.XXXXXX")

@@ -9,9 +9,9 @@ source "$SMPLOS_PATH/repo/src/shared/lib/smplos-session-env.sh" 2>/dev/null || t
 if declare -F smplos_run_as_user >/dev/null; then
     smplos_run_as_user sh -c \
         'command -v eww >/dev/null 2>&1 && eww --config "$HOME/.config/eww" kill >/dev/null 2>&1 || true'
-    smplos_run_as_user bar-ctl ensure
+    smplos_run_as_user bar-ctl ensure || echo "  Warning: bar not started; run bar-ctl ensure after the update"
 else
     command -v eww >/dev/null 2>&1 &&
         eww --config "$HOME/.config/eww" kill >/dev/null 2>&1 || true
-    bar-ctl ensure
+    bar-ctl ensure || echo "  Warning: bar not started; run bar-ctl ensure after the update"
 fi
