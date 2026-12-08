@@ -10,12 +10,26 @@
 #include <hyprland/src/config/ConfigValue.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
+#if SMPL_HYPR_057
+#include <hyprland/src/render/Context.hpp>
+#endif
 
 #include "flipbook.hpp"
 #include "gradient.hpp"
 #include "stamp.hpp"
 
 using namespace Render::GL;
+
+#if SMPL_HYPR_057
+namespace {
+    // The render context of the pass currently being drawn. Hyprland's render
+    // pass runs single-threaded and synchronously, so this is valid for exactly
+    // the duration of one CHudPassElement/CScannerPassElement::draw() call, the
+    // only place it is set; everything drawn from within that call (including the
+    // free functions below) reads it back through CTextureScope.
+    Render::CRenderContext* g_hudCtx = nullptr;
+}
+#endif
 
 namespace {
     // Colour of `gradient` at (x, y), normalised over `area` the way the
@@ -105,7 +119,11 @@ namespace {
     class CTextureScope {
       public:
         CTextureScope() {
+#if SMPL_HYPR_057
+            auto& render   = g_hudCtx->m_data;
+#else
             auto& render   = g_pHyprRenderer->m_renderData;
+#endif
             m_clip         = render.clipBox;
             m_window       = render.currentWindow;
             render.clipBox = {};
@@ -113,7 +131,11 @@ namespace {
         }
 
         ~CTextureScope() {
+#if SMPL_HYPR_057
+            auto& render         = g_hudCtx->m_data;
+#else
             auto& render         = g_pHyprRenderer->m_renderData;
+#endif
             render.currentWindow = m_window;
             render.clipBox       = m_clip;
         }
@@ -123,7 +145,11 @@ namespace {
 
         // The part of the frame's damage that `box` covers, inside the clip too.
         CRegion damageIn(const CBox& box) const {
+#if SMPL_HYPR_057
+            CRegion damage = g_hudCtx->m_data.damage.copy().intersect(box);
+#else
             CRegion damage = g_pHyprRenderer->m_renderData.damage.copy().intersect(box);
+#endif
             if (m_clip.width != 0 && m_clip.height != 0)
                 damage.intersect(m_clip);
             return damage;
@@ -134,7 +160,11 @@ namespace {
             data.damage   = &damage;
             data.a        = alpha;
             data.allowDim = false;
+#if SMPL_HYPR_057
+            g_pHyprOpenGL->renderTexture(*g_hudCtx, texture, box, data);
+#else
             g_pHyprOpenGL->renderTexture(texture, box, data);
+#endif
         }
 
         // Like `draw`, with what lies under the texture blurred first: the frame so far, blurred, is laid
@@ -145,19 +175,27 @@ namespace {
             CHyprOpenGLImpl::STextureRenderData data;
             data.blur                  = true;
             data.blockBlurOptimization = true; // the window under it is in the frame already, and is what is blurred
+#if SMPL_HYPR_057
+            data.blurredBG = g_pHyprRenderer->blurMainFramebuffer(*g_hudCtx, 1.F, blurDamage)->getTexture();
+#else
             data.blurredBG             = g_pHyprRenderer->blurMainFramebuffer(1.F, &blurDamage);
+#endif
             data.damage                = &damage;
             data.a                     = 1.F;
             data.overallA              = alpha;
             data.allowDim              = false;
             data.discardMode           = DISCARD_ALPHA;
             data.discardOpacity        = stencil;
+#if SMPL_HYPR_057
+            g_pHyprOpenGL->renderTexture(*g_hudCtx, texture, box, data);
+#else
             g_pHyprOpenGL->renderTexture(texture, box, data);
+#endif
         }
 
       private:
-        CBox                                                  m_clip;
-        decltype(g_pHyprRenderer->m_renderData.currentWindow) m_window;
+        CBox         m_clip;
+        PHLWINDOWREF m_window;
     };
 
     // The colours of a line and of its glow at (x, y).
@@ -381,11 +419,20 @@ void clearScannerFrames() {
     g_loop.clear();
 }
 
+#if SMPL_HYPR_057
+std::vector<UP<IPassElement>> CHudPassElement::draw(Render::CRenderContext& ctx) {
+    g_hudCtx = &ctx;
+#else
 std::vector<UP<IPassElement>> CHudPassElement::draw() {
+#endif
     if (!m_frame.layout)
         return {};
 
+#if SMPL_HYPR_057
+    auto&       render    = ctx.m_data;
+#else
     auto&       render    = g_pHyprRenderer->m_renderData;
+#endif
     const auto& layout    = *m_frame.layout;
     const CBox  savedClip = render.clipBox;
     const bool  hasClip   = savedClip.width != 0 && savedClip.height != 0;
@@ -393,7 +440,11 @@ std::vector<UP<IPassElement>> CHudPassElement::draw() {
     const auto  oy        = m_frame.window.y;
 
     g_pHyprRenderer->blend(true);
+#if SMPL_HYPR_057
+    g_pHyprOpenGL->scissor(ctx, nullptr);
+#else
     g_pHyprOpenGL->scissor(nullptr);
+#endif
 
     for (const auto& ring : layout.rings) {
         const CBox inner = {ring.inner.x + ox, ring.inner.y + oy, double(ring.inner.w), double(ring.inner.h)};
@@ -423,9 +474,15 @@ std::vector<UP<IPassElement>> CHudPassElement::draw() {
 
         const auto& paint = m_frame.paints[static_cast<size_t>(ring.paint)];
         if (paint.fading && !paint.from.m_colorsOkLabA.empty())
+#if SMPL_HYPR_057
+            g_pHyprOpenGL->renderBorder(ctx, inner, paint.from, paint.to, paint.lerp, data);
+        else
+            g_pHyprOpenGL->renderBorder(ctx, inner, paint.to, data);
+#else
             g_pHyprOpenGL->renderBorder(inner, paint.from, paint.to, paint.lerp, data);
         else
             g_pHyprOpenGL->renderBorder(inner, paint.to, data);
+#endif
     }
 
     render.clipBox = savedClip;
@@ -448,7 +505,11 @@ std::vector<UP<IPassElement>> CHudPassElement::draw() {
         data.damage        = &damage;
         data.round         = fill.round;
         data.roundingPower = 1.F;
+#if SMPL_HYPR_057
+        g_pHyprOpenGL->renderRect(ctx, box, CHyprColor(rgba.r, rgba.g, rgba.b, alpha), data);
+#else
         g_pHyprOpenGL->renderRect(box, CHyprColor(rgba.r, rgba.g, rgba.b, alpha), data);
+#endif
     }
 
     if (!layout.panel.empty())
@@ -462,10 +523,27 @@ std::vector<UP<IPassElement>> CHudPassElement::draw() {
         drawGlyphs(m_frame);
     }
 
+#if SMPL_HYPR_057
+    g_pHyprOpenGL->scissor(ctx, nullptr);
+#else
     g_pHyprOpenGL->scissor(nullptr);
+#endif
     return {};
 }
 
+#if SMPL_HYPR_057
+bool CHudPassElement::needsLiveBlur(Render::CRenderContext&) {
+    return false;
+}
+
+bool CHudPassElement::needsPrecomputeBlur(Render::CRenderContext&) {
+    return false;
+}
+
+std::optional<CBox> CHudPassElement::boundingBox(Render::CRenderContext&) {
+    return m_frame.bounds;
+}
+#else
 bool CHudPassElement::needsLiveBlur() {
     return false;
 }
@@ -477,6 +555,7 @@ bool CHudPassElement::needsPrecomputeBlur() {
 std::optional<CBox> CHudPassElement::boundingBox() {
     return m_frame.bounds;
 }
+#endif
 
 CScannerPassElement::CScannerPassElement(SScannerFrame frame) : m_frame(std::move(frame)) {
     ;
@@ -577,13 +656,22 @@ namespace {
     }
 }
 
+#if SMPL_HYPR_057
+std::vector<UP<IPassElement>> CScannerPassElement::draw(Render::CRenderContext& ctx) {
+    g_hudCtx = &ctx;
+#else
 std::vector<UP<IPassElement>> CScannerPassElement::draw() {
+#endif
     const auto& frame = m_frame;
     if (!frame.cache || frame.size.w <= 0 || frame.size.h <= 0 || frame.alpha < 0.002F)
         return {};
 
     g_pHyprRenderer->blend(true);
+#if SMPL_HYPR_057
+    g_pHyprOpenGL->scissor(ctx, nullptr);
+#else
     g_pHyprOpenGL->scissor(nullptr);
+#endif
 
     // The pictures are premultiplied RGBA and go only where the damage says.
     const CTextureScope scope;
@@ -619,10 +707,27 @@ std::vector<UP<IPassElement>> CScannerPassElement::draw() {
             scope.draw(picture, frame.box, damage, alpha);
     }
 
+#if SMPL_HYPR_057
+    g_pHyprOpenGL->scissor(ctx, nullptr);
+#else
     g_pHyprOpenGL->scissor(nullptr);
+#endif
     return {};
 }
 
+#if SMPL_HYPR_057
+bool CScannerPassElement::needsLiveBlur(Render::CRenderContext&) {
+    return m_frame.alpha >= 0.002F && glassBlurs(m_frame);
+}
+
+bool CScannerPassElement::needsPrecomputeBlur(Render::CRenderContext&) {
+    return false;
+}
+
+std::optional<CBox> CScannerPassElement::boundingBox(Render::CRenderContext&) {
+    return m_frame.bounds;
+}
+#else
 bool CScannerPassElement::needsLiveBlur() {
     return m_frame.alpha >= 0.002F && glassBlurs(m_frame);
 }
@@ -634,3 +739,4 @@ bool CScannerPassElement::needsPrecomputeBlur() {
 std::optional<CBox> CScannerPassElement::boundingBox() {
     return m_frame.bounds;
 }
+#endif

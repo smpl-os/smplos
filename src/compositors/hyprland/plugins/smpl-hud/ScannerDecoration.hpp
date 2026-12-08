@@ -28,7 +28,11 @@ class CHudScanner : public IHyprWindowDecoration {
 
     SDecorationPositioningInfo getPositioningInfo() override;
     void                       onPositioningReply(const SDecorationPositioningReply&) override;
+#if SMPL_HYPR_057
+    void draw(Render::CRenderContext& ctx, PHLMONITOR monitor, const float& a, const Render::SWindowRenderPresentation&) override;
+#else
     void                       draw(PHLMONITOR monitor, const float& a) override;
+#endif
     eDecorationType            getDecorationType() override;
     void                       updateWindow(PHLWINDOW) override;
     void                       damageEntire() override;

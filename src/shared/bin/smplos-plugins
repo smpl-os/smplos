@@ -30,7 +30,11 @@
 # Hyprland's ABI key, and prunes keys that are neither installed nor running.
 # It needs the hyprland headers plus base-devel and exits non-zero on failure.
 #
-# Environment (tests and dev): SMPLOS_PLUGIN_DIR, SMPLOS_HYPRLAND_VERSION_H.
+# `sync` first tries a prebuilt binary published for this exact ABI key and
+# source hash (release/publish-plugins.sh) and only compiles when none exists.
+#
+# Environment (tests and dev): SMPLOS_PLUGIN_DIR, SMPLOS_HYPRLAND_VERSION_H,
+# SMPLOS_PLUGIN_URL (prebuilt download base; empty disables downloads).
 
 set -uo pipefail
 
@@ -38,6 +42,7 @@ PLUGIN_DIR="${SMPLOS_PLUGIN_DIR:-/usr/local/lib/smplos/plugins}"
 VERSION_H="${SMPLOS_HYPRLAND_VERSION_H:-/usr/include/hyprland/src/version.h}"
 DEFAULT_SRC="${SMPLOS_PATH:-$HOME/.local/share/smplos}/repo/src/compositors/hyprland/plugins"
 STAMP_EXT=".src-sha256"
+PLUGIN_URL="${SMPLOS_PLUGIN_URL-https://github.com/smpl-os/smplos/releases/download/plugins}"
 
 log()  { echo "smplos-plugins: $*"; }
 warn() { echo "smplos-plugins: $*" >&2; }
@@ -255,6 +260,28 @@ install_atomic() {
     return 1
 }
 
+# Downloads the published binary for this ABI key when it was built from the
+# same source hash and matches its published sha256. Returns 1 for "not
+# available" so the caller can compile instead.
+fetch_prebuilt() {
+    local name="$1" key="$2" hash="$3" out="$4" tmp base="$PLUGIN_URL/$1.$2" sum
+    [[ -n "$PLUGIN_URL" ]] && command -v curl >/dev/null 2>&1 || return 1
+    tmp=$(as_builder mktemp -d "${TMPDIR:-/tmp}/smplos-plugin.XXXXXX") || return 1
+    if [[ "$(as_builder curl -fsSL --max-time 20 "$base$STAMP_EXT" 2>/dev/null | tr -d '[:space:]')" == "$hash" ]] &&
+        sum=$(as_builder curl -fsSL --max-time 20 "$base.so.sha256" 2>/dev/null | cut -d' ' -f1) &&
+        [[ "$sum" =~ ^[0-9a-f]{64}$ ]] &&
+        as_builder curl -fsSL --max-time 120 -o "$tmp/$name.so" "$base.so" 2>/dev/null &&
+        [[ "$(sha256sum "$tmp/$name.so" | cut -d' ' -f1)" == "$sum" ]]; then
+        printf '%s\n' "$hash" > "$tmp/stamp"
+        if install_atomic "$tmp/$name.so" "$out" 755 && install_atomic "$tmp/stamp" "$out$STAMP_EXT" 644; then
+            as_builder rm -rf -- "$tmp"
+            return 0
+        fi
+    fi
+    as_builder rm -rf -- "$tmp"
+    return 1
+}
+
 # Builds <dir> for ABI key $3 unless an up-to-date binary exists. Appends to
 # RELOAD when a binary for the RUNNING compositor was replaced.
 build_plugin() {
@@ -263,6 +290,11 @@ build_plugin() {
     hash=$(source_hash "$dir")
     if [[ $force -eq 0 && -f "$out" && "$(cat "$out$STAMP_EXT" 2>/dev/null)" == "$hash" ]]; then
         log "$name: up to date for Hyprland ${key:0:10}"
+        return 0
+    fi
+    if fetch_prebuilt "$name" "$key" "$hash" "$out"; then
+        log "$name: installed prebuilt $out"
+        [[ "$key" == "$running" ]] && RELOAD+=("$name")
         return 0
     fi
     check_toolchain || return 1

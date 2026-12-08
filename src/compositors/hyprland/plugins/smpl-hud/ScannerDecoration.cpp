@@ -7,7 +7,12 @@
 #include <vector>
 
 #include <hyprland/src/Compositor.hpp>
+#if __has_include(<hyprland/src/desktop/view/window/Window.hpp>)
+#include <hyprland/src/desktop/view/window/Window.hpp>
+#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+#else
 #include <hyprland/src/desktop/view/Window.hpp>
+#endif
 #include <hyprland/src/helpers/time/Time.hpp>
 #include <hyprland/src/managers/SessionLockManager.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
@@ -54,7 +59,11 @@ namespace {
     // logical px: clear of the rounding of the corner, and of the line of the
     // frame along the edge.
     double insetOf(const PHLWINDOW& window) {
+#if SMPL_HYPR_057
+        return std::max(6.0, window->presentation().rounding() * 0.3 + 2.0);
+#else
         return std::max(6.0, window->rounding() * 0.3 + 2.0);
+#endif
     }
 
     // Where the scanner is on a window, in physical px from the window's top
@@ -242,8 +251,14 @@ void CHudScanner::damageIfAnimated() {
     if (!wanted() || !validMapped(window))
         return;
 
+#if SMPL_HYPR_057
+    // See CHudDecoration::damageIfAnimated() in HudDecoration.cpp: no public
+    // 0.57 API exposes this progress any more.
+    const bool animated = false;
+#else
     const bool animated = window->m_borderAngleAnimationProgress->isBeingAnimated() || window->m_borderFadeAnimationProgress->isBeingAnimated() ||
         window->m_glowAngleAnimationProgress->isBeingAnimated() || window->m_glowFadeAnimationProgress->isBeingAnimated();
+#endif
     if (animated && g_pHyprRenderer->shouldRenderWindow(window))
         damage();
 }
@@ -313,7 +328,11 @@ CHudScanner::SStep CHudScanner::advance(double seconds, const Vector2D& pointer,
     return step;
 }
 
+#if SMPL_HYPR_057
+void CHudScanner::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, const float& a, const Render::SWindowRenderPresentation&) {
+#else
 void CHudScanner::draw(PHLMONITOR monitor, const float& a) {
+#endif
     const auto window = m_window.lock();
     if (!wanted() || !monitor || !validMapped(window) || !hudFramed(window) || hudFullscreen(window))
         return;
@@ -355,7 +374,11 @@ void CHudScanner::draw(PHLMONITOR monitor, const float& a) {
         m_cache = std::make_shared<SScannerCache>();
     frame.cache = m_cache;
 
+#if SMPL_HYPR_057
+    g_pHyprRenderer->addPassElement(ctx, makeUnique<CScannerPassElement>(std::move(frame)));
+#else
     g_pHyprRenderer->addPassElement(makeUnique<CScannerPassElement>(std::move(frame)));
+#endif
 }
 
 void syncScannerFocus(const PHLWINDOW& focused) {

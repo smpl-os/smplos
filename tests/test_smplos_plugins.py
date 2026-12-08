@@ -118,7 +118,7 @@ class PluginToolTests(unittest.TestCase):
             PATH=f"{self.bin}:{os.environ['PATH']}", SMPLOS_PLUGIN_DIR=str(self.plugins),
             SMPLOS_HYPRLAND_VERSION_H=str(self.headers), FAKE_CALLS=str(self.calls),
             FAKE_MAKE_CALLS=str(self.make_calls), FAKE_STATE=str(self.root / "loaded.json"),
-            RUNNING_ABI=abi(INSTALLED_COMMIT),
+            RUNNING_ABI=abi(INSTALLED_COMMIT), SMPLOS_PLUGIN_URL="",
         )
         for key in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "SMPLOS_INVOKER_USER",
                     "SMPLOS_PATH", "CXX", "NO_SESSION", "FAIL_LOAD", "FAIL_MAKE"):
@@ -273,6 +273,38 @@ class SyncTests(PluginToolTests):
         self.assertTrue(build_dir.startswith(str(self.tmpdir)))
         self.assertEqual(call[-1], "all")
         self.assertEqual(list(self.tmpdir.iterdir()), [])
+
+    def publish(self, content, stamp=None):
+        import hashlib
+        shop = self.root / "shop"
+        shop.mkdir(exist_ok=True)
+        base = shop / f"smpl-hud.{abi(INSTALLED_COMMIT)}"
+        Path(f"{base}.so").write_text(content)
+        digest = hashlib.sha256(content.encode()).hexdigest()
+        Path(f"{base}.so.sha256").write_text(f"{digest}  smpl-hud.so\n")
+        source = subprocess.run(
+            ["bash", "-c", f"find {self.src / 'smpl-hud'} -maxdepth 1 -type f \\( -name '*.cpp' -o -name '*.hpp' -o -name Makefile \\) -print0 | LC_ALL=C sort -z | xargs -r0 cat | sha256sum | cut -d' ' -f1"],
+            capture_output=True, text=True).stdout.strip()
+        Path(f"{base}.src-sha256").write_text((stamp or source) + "\n")
+        return f"file://{shop}"
+
+    def test_matching_prebuilt_is_installed_without_compiling(self):
+        result = self.sync(SMPLOS_PLUGIN_URL=self.publish("prebuilt"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        binary = self.plugins / f"smpl-hud.{abi(INSTALLED_COMMIT)}.so"
+        self.assertEqual(binary.read_text(), "prebuilt")
+        self.assertEqual(self.builds(), [])
+
+    def test_prebuilt_for_other_source_or_bad_checksum_falls_back_to_compiling(self):
+        url = self.publish("prebuilt", stamp="0" * 64)
+        result = self.sync(SMPLOS_PLUGIN_URL=url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.builds()), 1)
+        url = self.publish("prebuilt")
+        Path(self.root / "shop" / f"smpl-hud.{abi(INSTALLED_COMMIT)}.so").write_text("tampered")
+        result = self.sync("--rebuild", SMPLOS_PLUGIN_URL=url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.builds()), 2)
 
     def test_unchanged_source_is_not_rebuilt_but_changes_and_rebuild_are(self):
         self.sync()

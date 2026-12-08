@@ -12,6 +12,15 @@
 #include <hyprland/src/render/Texture.hpp>
 #include <hyprland/src/render/pass/PassElement.hpp>
 
+// Hyprland 0.57 moved CWindow's header and made IPassElement's virtuals take a
+// Render::CRenderContext&. SMPL_HYPR_057 switches both this header and the .cpp
+// files between the two APIs; the drawing semantics stay identical either way.
+#if __has_include(<hyprland/src/desktop/view/window/Window.hpp>)
+#define SMPL_HYPR_057 1
+#else
+#define SMPL_HYPR_057 0
+#endif
+
 #include "geometry.hpp"
 #include "gradient.hpp"
 #include "panel.hpp"
@@ -88,10 +97,17 @@ class CHudPassElement : public IPassElement {
     explicit CHudPassElement(SHudFrame frame);
     ~CHudPassElement() override = default;
 
+#if SMPL_HYPR_057
+    std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override;
+    bool                          needsLiveBlur(Render::CRenderContext& ctx) override;
+    bool                          needsPrecomputeBlur(Render::CRenderContext& ctx) override;
+    std::optional<CBox>           boundingBox(Render::CRenderContext& ctx) override;
+#else
     std::vector<UP<IPassElement>> draw() override;
     bool                          needsLiveBlur() override;
     bool                          needsPrecomputeBlur() override;
     std::optional<CBox>           boundingBox() override;
+#endif
 
     const char* passName() override {
         return kPassName;
@@ -143,10 +159,17 @@ class CScannerPassElement : public IPassElement {
     explicit CScannerPassElement(SScannerFrame frame);
     ~CScannerPassElement() override = default;
 
+#if SMPL_HYPR_057
+    std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override;
+    bool                          needsLiveBlur(Render::CRenderContext& ctx) override;
+    bool                          needsPrecomputeBlur(Render::CRenderContext& ctx) override;
+    std::optional<CBox>           boundingBox(Render::CRenderContext& ctx) override;
+#else
     std::vector<UP<IPassElement>> draw() override;
     bool                          needsLiveBlur() override;
     bool                          needsPrecomputeBlur() override;
     std::optional<CBox>           boundingBox() override;
+#endif
 
     const char* passName() override {
         return kPassName;

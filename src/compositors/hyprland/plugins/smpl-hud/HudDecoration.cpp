@@ -11,7 +11,14 @@
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
+#if __has_include(<hyprland/src/desktop/view/window/Window.hpp>)
+#include <hyprland/src/desktop/view/window/Window.hpp>
+#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+#include <hyprland/src/desktop/view/window/WindowGroupMembership.hpp>
+#include <hyprland/src/desktop/view/window/WindowBackend.hpp>
+#else
 #include <hyprland/src/desktop/view/Window.hpp>
+#endif
 #include <hyprland/src/helpers/MiscFunctions.hpp>
 #include <hyprland/src/helpers/time/Time.hpp>
 #include <hyprland/src/layout/LayoutManager.hpp>
@@ -21,6 +28,9 @@
 #include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/decorations/DecorationPositioner.hpp>
+#if SMPL_HYPR_057
+#include <hyprland/src/config/ConfigValue.hpp>
+#endif
 
 #include "HudPassElement.hpp"
 #include "ScannerDecoration.hpp"
@@ -125,6 +135,15 @@ namespace {
     // The gradients a theme can set turning in a loop. The compositor starts
     // each loop when a window maps and, when a lap ends, calls its own function
     // to start the next; that call is all the focus has to take away or give back.
+    //
+    // Hyprland 0.57 moved the border/glow/shadow angle animation variables out of
+    // CWindow and into private state inside its own built-in border/glow/shadow
+    // decorations (CAnimatedDecorationGradient, accessible to no plugin). This
+    // whole "whose loop keeps turning" mechanism has no public hook left to use
+    // on 0.57, so it is compiled out there: scopeLoops()/restoreHudLoops() become
+    // no-ops and Hyprland's own loops just keep turning on every window,
+    // focused or not, exactly as they do with the plugin unloaded on 0.56.
+#if !SMPL_HYPR_057
     using LoopEnd = void (Desktop::View::CWindow::*)(WP<Hyprutils::Animation::CBaseAnimatedVariable>);
 
     struct SLoop {
@@ -152,6 +171,7 @@ namespace {
     bool looping(const PHLANIMVAR<float>& var) {
         return var->enabled() && var->getStyle() == "loop";
     }
+#endif
 
     // Fullscreen has no border, glow or frame, so nothing is left to turn. Asked
     // of the controller: the window's cached border size is not yet updated when
@@ -165,8 +185,13 @@ namespace {
     // to ask, so there only the window's own opt-outs count: fullscreen,
     // decorations off and a border size rule of 0.
     bool framed(const PHLWINDOW& window) {
+#if SMPL_HYPR_057
+        if (window->presentation().borderSize() >= 1)
+            return true;
+#else
         if (window->getRealBorderSize() >= 1)
             return true;
+#endif
         if (!g_settings.theme.hideBorder)
             return false;
 
@@ -174,6 +199,7 @@ namespace {
         return rules->decorate().valueOrDefault() && !fullscreen(window) && rules->borderSize().valueOr(1) >= 1;
     }
 
+#if !SMPL_HYPR_057
     // Only the focused window's gradients turn. A loop runs lap after lap, each
     // lap's end starting the next: the focused window keeps that going, the
     // others finish the lap they are on and then rest, which looks the same as
@@ -206,6 +232,7 @@ namespace {
                 true);
         }
     }
+#endif
 
     // The room the scanner takes in the corner of a window, for a theme and a
     // monitor scale: the frame is laid out round it.
@@ -240,9 +267,18 @@ namespace {
     CBox windowBoxGlobal(const PHLWINDOW& window) {
         CBox       box       = window->getWindowMainSurfaceBox();
         const auto workspace = window->m_workspace;
-        if (workspace && workspace->m_renderOffset->isBeingAnimated() && !window->m_pinned)
+#if SMPL_HYPR_057
+        const bool pinned = bool(window->m_state & Desktop::View::WINDOW_STATE_PINNED);
+#else
+        const bool pinned = window->m_pinned;
+#endif
+        if (workspace && workspace->m_renderOffset->isBeingAnimated() && !pinned)
             box.translate(workspace->m_renderOffset->value());
+#if SMPL_HYPR_057
+        box.translate(window->presentation().floatingOffset());
+#else
         box.translate(window->m_floatingOffset);
+#endif
         return box;
     }
 
@@ -250,9 +286,18 @@ namespace {
     // animated geometry the window surface itself is drawn with.
     CBox windowBoxLocal(const PHLWINDOW& window, const PHLMONITOR& monitor) {
         const auto workspace = window->m_workspace;
-        const auto offset    = workspace && !window->m_pinned ? workspace->m_renderOffset->value() : Vector2D();
-        CBox       box       = {window->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT), window->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT)};
+#if SMPL_HYPR_057
+        const bool pinned = bool(window->m_state & Desktop::View::WINDOW_STATE_PINNED);
+#else
+        const bool pinned = window->m_pinned;
+#endif
+        const auto offset = workspace && !pinned ? workspace->m_renderOffset->value() : Vector2D();
+        CBox       box    = {window->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT), window->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT)};
+#if SMPL_HYPR_057
+        box.translate(-monitor->m_position + offset + window->presentation().floatingOffset());
+#else
         box.translate(-monitor->m_position + offset + window->m_floatingOffset);
+#endif
         return box;
     }
 
@@ -260,6 +305,7 @@ namespace {
         return {box.x - e.left - slack, box.y - e.top - slack, box.width + e.left + e.right + 2 * slack, box.height + e.top + e.bottom + 2 * slack};
     }
 
+#if !SMPL_HYPR_057
     bool visible(const Config::CGradientValueData& gradient) {
         return std::ranges::any_of(gradient.m_colors, [](const CHyprColor& c) { return c.a >= 0.01; });
     }
@@ -284,6 +330,40 @@ namespace {
         }
         return paint;
     }
+#else
+    // Hyprland 0.57 made the live border/glow gradients (and their fade/angle
+    // animation progress) private state of its own border and glow
+    // decorations: CAnimatedDecorationGradient, inside CHyprBorderDecoration /
+    // CHyprInnerGlowDecoration, with no accessor exposed to plugins anywhere
+    // in CWindow, CWindowPresentation or IHyprWindowDecoration. There is no
+    // public way left to read a window's current (let alone mid-transition)
+    // border or glow colour on this version.
+    //
+    // As a best-effort fallback the frame still draws with a correct, static
+    // colour: the window's own rule-overridden border colour if it set one,
+    // else the compositor's general config colour for its focus state. What
+    // is lost, and cannot be recovered through any public 0.57 API: the
+    // cross-fade between the active and inactive colour on a focus change,
+    // and `border_animation`'s rotation (see scopeLoops() above). Both are
+    // documented, unavoidable behaviour differences on 0.57, not oversights.
+    Config::CGradientValueData resolvedBorderColor(const PHLWINDOW& window, bool active) {
+        auto& rule = active ? window->m_ruleApplicator->activeBorderColor() : window->m_ruleApplicator->inactiveBorderColor();
+        if (rule.hasValue())
+            return rule.value();
+
+        static auto PACTIVE   = CConfigValue<Config::IComplexConfigValue>("general:col.active_border");
+        static auto PINACTIVE = CConfigValue<Config::IComplexConfigValue>("general:col.inactive_border");
+        if (const auto* gradient = dynamic_cast<const Config::CGradientValueData*>(active ? PACTIVE.ptr() : PINACTIVE.ptr()))
+            return *gradient;
+        return {};
+    }
+
+    SHudPaint staticPaint(const Config::CGradientValueData& color) {
+        SHudPaint paint;
+        paint.to = color;
+        return paint;
+    }
+#endif
 
     SHudPaint whitened(const SHudPaint& source, float amount) {
         const auto whiten = [amount](const Config::CGradientValueData& gradient) {
@@ -308,14 +388,25 @@ namespace {
         std::array<SHudPaint, 3> paints;
 
         auto& line = paints[size_t(Paint::Line)];
-        line       = animatedPaint(window->m_realBorderColor, window->m_realBorderColorPrevious, window->m_borderAngleAnimationProgress, window->m_borderFadeAnimationProgress);
+#if SMPL_HYPR_057
+        line = staticPaint(resolvedBorderColor(window, window == g_focus.lock()));
+#else
+        line = animatedPaint(window->m_realBorderColor, window->m_realBorderColorPrevious, window->m_borderAngleAnimationProgress, window->m_borderFadeAnimationProgress);
+#endif
         if (line.to.m_colorsOkLabA.empty())
             return std::nullopt;
 
         auto& glow = paints[size_t(Paint::Glow)];
-        glow       = animatedPaint(window->m_realGlowColor, window->m_realGlowColorPrevious, window->m_glowAngleAnimationProgress, window->m_glowFadeAnimationProgress);
+#if SMPL_HYPR_057
+        // No public 0.57 API exposes the inner glow colour (see note above);
+        // this always falls back to the line's colour, exactly as the 0.56
+        // code already does for a window whose theme sets none.
+        glow = line;
+#else
+        glow = animatedPaint(window->m_realGlowColor, window->m_realGlowColorPrevious, window->m_glowAngleAnimationProgress, window->m_glowFadeAnimationProgress);
         if (!visible(glow.to))
             glow = line;
+#endif
 
         paints[size_t(Paint::Bright)] = whitened(line, g_settings.style->brightWhiten);
         return paints;
@@ -404,7 +495,11 @@ CBox hudWindowBoxLocal(const PHLWINDOW& window, const PHLMONITOR& monitor) {
 }
 
 float hudFadeOf(const PHLWINDOW& window, float a) {
+#if SMPL_HYPR_057
+    const float windowOpacity = window->m_ruleApplicator->opaque().valueOrDefault() ? 1.F : window->presentation().alphaValue(Desktop::View::WINDOW_ALPHA_ACTIVE);
+#else
     const float windowOpacity = window->m_ruleApplicator->opaque().valueOrDefault() ? 1.F : window->alphaValue(Desktop::View::WINDOW_ALPHA_ACTIVE);
+#endif
     return std::clamp(a / std::max(windowOpacity, 0.001F), 0.F, 1.F);
 }
 
@@ -429,9 +524,21 @@ bool hudSweepBeating() {
 }
 
 void placeHudWindow(const PHLWINDOW& window) {
+#if SMPL_HYPR_057
+    // Hyprland 0.57 replaced these flat CWindow members with
+    // backend()/grouping() accessors. isFloating() is unchanged. The X11- and
+    // fullscreen-intent traits below are read off backend().traits(), the
+    // closest public equivalent to the removed X11/fullscreen-intent members
+    // (no source access to confirm an exact behavioural match, see report).
+    const auto& traits = window->backend().traits();
+    if (!g_settings.active() || !validMapped(window) || !window->isFloating() || window->grouping().group() || traits.fullscreen || traits.suggestsNoBorder ||
+        (window->backend().isX11() && traits.overrideRedirect))
+        return;
+#else
     if (!g_settings.active() || !validMapped(window) || !window->m_isFloating || window->m_group || window->m_wantsInitialFullscreen || window->m_X11DoesntWantBorders ||
         window->isX11OverrideRedirect())
         return;
+#endif
 
     const auto target  = window->layoutTarget();
     const auto monitor = window->m_monitor.lock();
@@ -556,6 +663,7 @@ void syncHudFocus(bool force) {
 }
 
 void restoreHudLoops() {
+#if !SMPL_HYPR_057
     // At shutdown the windows are going anyway and nothing may be started.
     const bool shuttingDown = g_pCompositor && g_pCompositor->m_isShuttingDown;
 
@@ -576,6 +684,7 @@ void restoreHudLoops() {
     }
 
     g_scoped.clear();
+#endif
     g_focus.reset();
 }
 
@@ -659,8 +768,16 @@ void CHudDecoration::damageIfAnimated() {
     if (!g_settings.active() || !validMapped(window))
         return;
 
+#if SMPL_HYPR_057
+    // No public 0.57 API exposes this progress (see paintsOf() above), so the
+    // HUD can no longer tell a border/glow transition is under way and only
+    // repaints on the usual triggers (focus/move/resize/etc). It may lag a
+    // beat behind the compositor's own border repainting during one.
+    const bool animated = false;
+#else
     const bool animated = window->m_borderAngleAnimationProgress->isBeingAnimated() || window->m_borderFadeAnimationProgress->isBeingAnimated() ||
         window->m_glowAngleAnimationProgress->isBeingAnimated() || window->m_glowFadeAnimationProgress->isBeingAnimated();
+#endif
     if (!animated || !g_pHyprRenderer->shouldRenderWindow(window))
         return;
 
@@ -684,7 +801,11 @@ void CHudDecoration::damageIfAnimated() {
         }
         addGlyphBoxes(region, m_layout->panel, m_glyphs, box, scale); // their colours follow the gradient too
     } else {
+#if SMPL_HYPR_057
+        const double corner = window->presentation().rounding() + 2;
+#else
         const double corner = window->rounding() + 2;
+#endif
         for (const double cx : {box.x, box.x + box.width - corner}) {
             for (const double cy : {box.y, box.y + box.height - corner})
                 region.add(CRegion(CBox{cx, cy, corner, corner}));
@@ -758,8 +879,10 @@ void CHudDecoration::setFocused(bool focused, bool force) {
     m_focused          = focused;
 
     if (changed || force) {
+#if !SMPL_HYPR_057
         if (const auto window = m_window.lock())
             scopeLoops(window, focused && !fullscreen(window));
+#endif
     }
 
     if (!changed)
@@ -862,7 +985,11 @@ CHudDecoration::SSweepStep CHudDecoration::advanceSweep(double seconds) {
     return step;
 }
 
+#if SMPL_HYPR_057
+void CHudDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, const float& a, const Render::SWindowRenderPresentation&) {
+#else
 void CHudDecoration::draw(PHLMONITOR monitor, const float& a) {
+#endif
     const auto window = m_window.lock();
     if (!g_settings.active() || !monitor || !validMapped(window) || !framed(window))
         return;
@@ -878,10 +1005,17 @@ void CHudDecoration::draw(PHLMONITOR monitor, const float& a) {
     const SLayoutKey key = {
         .width         = int(physical.width),
         .height        = int(physical.height),
+#if SMPL_HYPR_057
+        .cut           = int(window->presentation().rounding() * scale),
+        .scale         = scale,
+        .roundingPower = window->presentation().roundingPower(),
+        .floating      = window->isFloating(),
+#else
         .cut           = int(window->rounding() * scale),
         .scale         = scale,
         .roundingPower = window->roundingPower(),
         .floating      = window->m_isFloating,
+#endif
         .revision      = g_settings.revision,
     };
 
@@ -974,5 +1108,9 @@ void CHudDecoration::draw(PHLMONITOR monitor, const float& a) {
         m_glyphs     = frame.glyphs;
     }
 
+#if SMPL_HYPR_057
+    g_pHyprRenderer->addPassElement(ctx, makeUnique<CHudPassElement>(std::move(frame)));
+#else
     g_pHyprRenderer->addPassElement(makeUnique<CHudPassElement>(std::move(frame)));
+#endif
 }
