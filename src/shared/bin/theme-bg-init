@@ -17,6 +17,9 @@ set_wallpaper() {
   fi
 }
 
+# Resume timed rotation if enabled
+theme-bg-auto start 2>/dev/null
+
 # 1. Try the saved symlink
 target=$(readlink -f "$CURRENT_BG_LINK" 2>/dev/null)
 if [[ -n "$target" && -f "$target" ]]; then

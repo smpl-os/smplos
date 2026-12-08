@@ -1,0 +1,69 @@
+#!/bin/bash
+# Timed wallpaper rotation over the user's wallpaper library.
+#   theme-bg-auto set MINUTES [shuffle|sequence]   MINUTES=0 turns it off
+#   theme-bg-auto start|stop|status|next
+# Idle cost is one sleeping process; with an empty library it cycles the theme's own backgrounds.
+set -u
+
+CONF="$HOME/.config/smplos/wallpaper.auto"
+PIDFILE="${XDG_RUNTIME_DIR:-/tmp}/smplos-bg-auto.pid"
+CUSTOM_BG_FILE="$HOME/.config/smplos/wallpaper.custom"
+
+die() { echo "theme-bg-auto: $*" >&2; exit 1; }
+conf() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | head -n1; }
+
+running_pid() {
+  local pid; pid=$(cat "$PIDFILE" 2>/dev/null) || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] && grep -qa 'theme-bg-auto' "/proc/$pid/cmdline" 2>/dev/null && echo "$pid"
+}
+
+stop_daemon() { local pid; pid=$(running_pid) && kill "$pid" 2>/dev/null; rm -f "$PIDFILE"; return 0; }
+
+next_wallpaper() {
+  local order; order=$(conf order)
+  mapfile -t lib < <(theme-bg-set --list)
+  if (( ${#lib[@]} == 0 )); then exec theme-bg-next --random; fi
+  local cur="" i pick
+  [[ -s "$CUSTOM_BG_FILE" ]] && cur=$(head -n1 "$CUSTOM_BG_FILE")
+  if (( ${#lib[@]} == 1 )); then pick=${lib[0]}
+  elif [[ "$order" == sequence ]]; then
+    pick=${lib[0]}
+    for i in "${!lib[@]}"; do [[ "${lib[$i]}" == "$cur" ]] && pick=${lib[$(( (i + 1) % ${#lib[@]} ))]}; done
+  else
+    until pick=${lib[RANDOM % ${#lib[@]}]}; [[ "$pick" != "$cur" ]]; do :; done
+  fi
+  theme-bg-set "$pick"
+}
+
+daemon() {
+  echo $$ >"$PIDFILE"
+  while :; do
+    local m; m=$(conf interval)
+    [[ "$m" =~ ^[0-9]+$ ]] && (( m > 0 )) || break
+    sleep "$(( m * 60 ))"
+    next_wallpaper >/dev/null 2>&1
+  done
+  rm -f "$PIDFILE"
+}
+
+case "${1:-status}" in
+  set)
+    m=${2:?usage: theme-bg-auto set MINUTES [shuffle|sequence]}
+    [[ "$m" =~ ^[0-9]+$ ]] || die "MINUTES must be a number"
+    order=${3:-$(conf order)}; order=${order:-shuffle}
+    [[ "$order" == shuffle || "$order" == sequence ]] || die "order must be shuffle or sequence"
+    mkdir -p "$(dirname "$CONF")"
+    printf 'interval=%s\norder=%s\n' "$m" "$order" >"$CONF.tmp" && mv -f "$CONF.tmp" "$CONF"
+    exec "$0" start ;;
+  start)
+    stop_daemon
+    m=$(conf interval)
+    if [[ "$m" =~ ^[0-9]+$ ]] && (( m > 0 )); then
+      setsid "$0" --daemon >/dev/null 2>&1 &
+    fi ;;
+  --daemon) daemon ;;
+  stop) stop_daemon ;;
+  next) next_wallpaper ;;
+  status) echo "interval=$(conf interval)"; echo "order=$(conf order)" ;;
+  *) die "usage: theme-bg-auto set MINUTES [shuffle|sequence] | start | stop | status | next" ;;
+esac

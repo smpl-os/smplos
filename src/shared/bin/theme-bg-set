@@ -1,5 +1,6 @@
 #!/bin/bash
-# Set the desktop wallpaper: theme-bg-set FILE | --clear | --status
+# Set the desktop wallpaper: theme-bg-set FILE | --add FILE | --list | --remove NAME | --clear | --status
+# --add imports into the library without applying; --list prints the library.
 # FILE is copied into ~/.local/share/smplos/wallpapers so it survives the
 # source being moved; theme-bg-next then keeps using it across theme changes.
 # --clear drops the choice and returns to the theme's own backgrounds.
@@ -17,10 +18,21 @@ case "${1:-}" in
   --status)
     [[ -s "$CUSTOM_BG_FILE" ]] && head -n1 "$CUSTOM_BG_FILE"
     exit 0 ;;
-  ""|-*) die "usage: theme-bg-set FILE | --clear | --status" ;;
+  --list)
+    find -L "$STORE" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) 2>/dev/null | sort
+    exit 0 ;;
+  --remove)
+    name=$(basename -- "${2:?usage: theme-bg-set --remove NAME}")
+    rm -f -- "$STORE/$name"
+    if [[ -s "$CUSTOM_BG_FILE" && "$(head -n1 "$CUSTOM_BG_FILE")" == "$STORE/$name" ]]; then
+      rm -f "$CUSTOM_BG_FILE"; exec theme-bg-next --random
+    fi
+    exit 0 ;;
+  --add) add_only=1; shift ;;
+  ""|-*) die "usage: theme-bg-set FILE | --add FILE | --list | --remove NAME | --clear | --status" ;;
 esac
 
-src=$(readlink -f -- "$1" 2>/dev/null) || die "cannot resolve $1"
+src=$(readlink -f -- "${1:?missing FILE}" 2>/dev/null) || die "cannot resolve $1"
 [[ -f "$src" ]] || die "not a file: $1"
 case "${src,,}" in
   *.jpg|*.jpeg|*.png|*.webp) ;;
@@ -32,6 +44,7 @@ dest="$STORE/$(basename "$src")"
 if [[ "$src" != "$dest" ]]; then
   cp -f -- "$src" "$dest.tmp" && mv -f -- "$dest.tmp" "$dest"
 fi
+[[ -n "${add_only:-}" ]] && exit 0
 printf '%s\n' "$dest" >"$CUSTOM_BG_FILE.tmp"
 mv -f "$CUSTOM_BG_FILE.tmp" "$CUSTOM_BG_FILE"
 exec theme-bg-next
