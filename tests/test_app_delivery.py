@@ -189,7 +189,7 @@ class AppDeliveryTests(unittest.TestCase):
         path = ROOT / "src/build-iso.sh"
         script = f'source "{LIB}"\nsource "{ROOT}/src/shared/lib/smplos-release-package.sh"\n'
         script += "\n".join(function(path, name) for name in
-                            ("_gh_api", "_version_gt", "download_prebuilt_apps"))
+                            ("_gh_api", "_version_gt", "_gh_release_with_package", "download_prebuilt_apps"))
         script += """
 log_step() { :; }
 log_info() { echo "$*"; }
