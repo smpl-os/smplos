@@ -124,6 +124,15 @@ else
 fi
 rm -rf -- "$NEXT_THEME_PATH" || die "Cannot clean theme staging directory"
 
+# Native smpl-apps (bar, start menu, ...) read their palette from this file.
+if [[ -f "$CURRENT_THEME_PATH/eww-colors.scss" ]] &&
+    ! cmp -s "$CURRENT_THEME_PATH/eww-colors.scss" "$HOME/.config/eww/theme-colors.scss"; then
+  mkdir -p "$HOME/.config/eww"
+  cp "$CURRENT_THEME_PATH/eww-colors.scss" "$HOME/.config/eww/theme-colors.scss.tmp" \
+    && mv -f "$HOME/.config/eww/theme-colors.scss.tmp" "$HOME/.config/eww/theme-colors.scss" \
+    || die "Cannot deploy native app theme palette"
+fi
+
 # Compositor-specific theme configs
 # Always copy if the files exist -- during install (chroot) there's no
 # WAYLAND_DISPLAY yet, but the configs must be in place for first boot.

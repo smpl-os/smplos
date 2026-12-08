@@ -150,6 +150,7 @@ class ThemeSwitchingTests(unittest.TestCase):
             "".join(f'{key} = "{value}"\n' for key, value in colors.items())
         )
         (theme / "nemo.css").write_text(f"window {{ background: {background}; }}\n")
+        (theme / "eww-colors.scss").write_text(f"$theme-bg: {background};\n")
         (theme / "vscode.json").write_text(json.dumps({"name": name}))
         (theme / ".hidden").write_text(name)
         return theme
@@ -226,6 +227,12 @@ class ThemeSwitchingTests(unittest.TestCase):
         self.assertEqual(calls.count("theme-bg-next \n"), 3)
         self.assertEqual(calls.count("theme-set-st \n"), 3)
         self.assertEqual(list(self.current.glob(".theme-set.*")), [self.current / ".theme-set.lock"])
+
+    def test_switch_publishes_native_app_palette(self):
+        result = self.switch("new")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        palette = self.home / ".config/eww/theme-colors.scss"
+        self.assertEqual(palette.read_text(), "$theme-bg: #111c18;\n")
 
     def test_theme_switch_does_not_manage_a_nonresident_bar(self):
         (self.bin / "pgrep").write_text("#!/bin/bash\nexit 1\n")
