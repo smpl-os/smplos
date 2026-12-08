@@ -10,9 +10,12 @@ case "${1:-}" in
     arm) : > "$arm" ;;
     tab) rm -f "$arm"; exec bar-ctl popup window-switcher "${2:-next}" ;;
     fire)
-        [[ -e "$arm" ]] || exit 0
-        fresh=$(( $(date +%s) - $(stat -c %Y "$arm") < 5 ))
-        rm -f "$arm"
+        # Releasing Alt and Shift together starts two "fire" runs; only the one
+        # whose rename succeeds may toggle, or the layout flips twice and sticks.
+        claim="$arm.$$"
+        mv "$arm" "$claim" 2>/dev/null || exit 0
+        fresh=$(( $(date +%s) - $(stat -c %Y "$claim") < 5 ))
+        rm -f "$claim"
         (( fresh )) && exec hyprctl switchxkblayout all next ;;
 esac
 exit 0
