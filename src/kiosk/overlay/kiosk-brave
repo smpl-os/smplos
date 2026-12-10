@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+exec brave \
+    --ozone-platform=wayland \
+    --enable-features=VaapiVideoDecoder,VaapiIgnoreDriverChecks \
+    --password-store=basic \
+    --disable-session-crashed-bubble \
+    --hide-crash-restore-bubble \
+    --no-first-run \
+    --disk-cache-size=104857600

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Called by swayidle after 10 min without input. Never acts while media plays.
+# Update only when idle and nothing is playing, then sleep.
+set -u
+flag="$XDG_RUNTIME_DIR/kiosk-active"
+stamp=/var/lib/kiosk/last-update
+
+playing() {
+    pactl list sink-inputs 2>/dev/null | grep -q 'Corked: no'
+}
+
+rm -f "$flag"
+while playing; do
+    sleep 30
+    [[ -e "$flag" ]] && exit 0
+done
+[[ -e "$flag" ]] && exit 0
+
+now=$(date +%s)
+last=$(cat "$stamp" 2>/dev/null || echo 0)
+if (( now - last > 43200 )); then
+    sudo /usr/local/bin/kiosk-update-run
+    [[ -e "$flag" ]] && exit 0
+fi
+
+swaymsg 'output * power off' >/dev/null 2>&1 || true
+systemctl suspend
+swaymsg 'output * power on' >/dev/null 2>&1 || true

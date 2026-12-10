@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# User activity: cancel a pending idle action and wake the screens.
+touch "$XDG_RUNTIME_DIR/kiosk-active"
+swaymsg 'output * power on' >/dev/null 2>&1 || true

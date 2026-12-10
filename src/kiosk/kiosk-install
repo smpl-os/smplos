@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# smplOS kiosk installer (live ISO, installed as /root/.automated_script.sh).
+# One confirmation, then a fully automatic Brave-only install.
+# Add "kiosk.autoinstall" to the kernel command line to skip the confirmation.
+set -u
+KDIR=/root/smplos-kiosk
+cd /root || exit 1
+
+[[ -f /tmp/.kiosk-install-started ]] && exit 0
+[[ "$(tty)" == /dev/tty1 ]] || exit 0
+touch /tmp/.kiosk-install-started
+
+say() { gum style --foreground 212 "$*" 2>/dev/null || echo "$*"; }
+fail() { echo "Install failed: $*"; echo "Press Enter to power off."; read -r; systemctl poweroff; exit 1; }
+
+# ── Disk: first internal disk that is not the boot media ────────────────────
+boot_src=$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)
+boot_disk=""
+[[ -n "$boot_src" ]] && boot_disk=$(lsblk -no PKNAME "$boot_src" 2>/dev/null | head -1)
+disk=""
+while read -r name tran rm; do
+    [[ "$name" == "$boot_disk" || "$tran" == usb || "$rm" == 1 ]] && continue
+    disk="/dev/$name"; break
+done < <(lsblk -dno NAME,TRAN,RM -e 7,11,2 2>/dev/null)
+[[ -n "$disk" ]] || fail "no internal disk found"
+desc=$(lsblk -dno MODEL,SIZE "$disk" | xargs)
+
+if ! grep -q kiosk.autoinstall /proc/cmdline; then
+    gum confirm "Erase $disk ($desc) and install smplOS Kiosk?" || { echo "Cancelled."; exit 0; }
+fi
+
+# ── Keyboard + timezone from IP geolocation (always keeps us as 2nd layout) ──
+country=$(curl -fsS --max-time 8 https://ipapi.co/country 2>/dev/null || true)
+timezone=$(curl -fsS --max-time 8 https://ipapi.co/timezone 2>/dev/null || true)
+[[ "$timezone" =~ ^[A-Za-z_]+/[A-Za-z_/+-]+$ ]] || timezone="UTC"
+case "${country,,}" in
+    ru) layout="ru" ;; ua) layout="ua" ;; de|at) layout="de" ;; fr) layout="fr" ;;
+    es) layout="es" ;; it) layout="it" ;; gb) layout="gb" ;; pl) layout="pl" ;;
+    pt|br) layout="pt" ;; tr) layout="tr" ;; il) layout="il" ;; *) layout="us" ;;
+esac
+xkb="us"; [[ "$layout" != us ]] && xkb="us,$layout"
+case "$layout" in gb) console=uk ;; ua) console=ua ;; il) console=us ;; *) console="$layout" ;; esac
+
+say "Installing to $disk ..."
+
+# ── Archinstall configuration ───────────────────────────────────────────────
+disk_size=$(lsblk -bdno SIZE "$disk")
+mib=$((1024 * 1024)); gib=$((mib * 1024))
+boot_start=$mib; boot_size=$((gib))
+main_start=$((boot_start + boot_size))
+main_size=$(( disk_size / mib * mib - main_start - mib ))
+
+pw_hash=$(openssl passwd -6 "$(openssl rand -base64 24)")
+packages=$(grep -v '^[[:space:]]*#' "$KDIR/packages.txt" | awk 'NF{print $1}' | cat - "$KDIR/packages-aur.txt" | jq -R . | jq -s .)
+
+jq -n --arg disk "$disk" --arg tz "$timezone" --arg kb "$console" --argjson pk "$packages" \
+    --argjson bs "$boot_start" --argjson bz "$boot_size" --argjson ms "$main_start" --argjson mz "$main_size" '
+def sz(v): {sector_size:{unit:"B",value:512},unit:"B",value:v};
+{ "app_config":null, "archinstall-language":"English", "auth_config":{},
+  "audio_config":{"audio":"pipewire"}, "bootloader":"Grub", "custom_commands":[],
+  "disk_config":{ "config_type":"default_layout", "device_modifications":[{
+    "device":$disk, "wipe":true, "partitions":[
+      {"btrfs":[],"dev_path":null,"flags":["boot","esp"],"fs_type":"fat32","mount_options":[],"mountpoint":"/boot",
+       "obj_id":"ea21d3f2-82bb-49cc-ab5d-6f81ae94e18d","size":sz($bz),"start":sz($bs),"status":"create","type":"primary"},
+      {"btrfs":[],"dev_path":null,"flags":[],"fs_type":"ext4","mount_options":["noatime"],"mountpoint":"/",
+       "obj_id":"8c2c2b92-1070-455d-b76a-56263bab24aa","size":sz($mz),"start":sz($ms),"status":"create","type":"primary"}]}]},
+  "hostname":"smpl-kiosk", "kernels":["linux-lts"], "network_config":{"type":"nm"},
+  "ntp":true, "parallel_downloads":5, "script":null, "services":[], "swap":true,
+  "timezone":$tz, "locale_config":{"kb_layout":$kb,"sys_enc":"UTF-8","sys_lang":"en_US.UTF-8"},
+  "mirror_config":{"custom_repositories":[],"custom_servers":[],"mirror_regions":{},"optional_repositories":[]},
+  "packages":$pk, "profile_config":{"gfx_driver":null,"greeter":null,"profile":{}}, "version":"3.0.9" }' \
+    > user_configuration.json || fail "config generation"
+
+jq -n --arg h "$pw_hash" '{root_enc_password:$h, users:[{username:"kiosk", enc_password:$h,
+    groups:["video","render","audio","input","storage","network"], sudo:false}]}' \
+    > user_credentials.json
+
+mkdir -p /root/.gnupg && chmod 700 /root/.gnupg
+pacman-key --init >/dev/null 2>&1; pacman-key --populate archlinux >/dev/null 2>&1
+pacman -Sy --noconfirm >/dev/null 2>&1
+findmnt -R /mnt >/dev/null && umount -R /mnt
+
+archinstall --config user_configuration.json --creds user_credentials.json \
+    --silent --skip-ntp --skip-wkd --skip-wifi-check || fail "archinstall"
+
+# ── Kiosk overlay ───────────────────────────────────────────────────────────
+O="$KDIR/overlay"
+install -Dm755 "$O/kiosk-session" "$O/kiosk-brave" "$O/kiosk-idle" "$O/kiosk-wake" "$O/kiosk-update-run" \
+    -t /mnt/usr/local/bin 2>/dev/null || {
+    for f in kiosk-session kiosk-brave kiosk-idle kiosk-wake kiosk-update-run; do
+        install -Dm755 "$O/$f" "/mnt/usr/local/bin/$f"
+    done
+}
+install -Dm644 "$O/sway.conf" /mnt/etc/kiosk/sway.conf
+mkdir -p /mnt/etc/kiosk/sway.d
+printf 'input type:keyboard {\n    xkb_layout "%s"\n    xkb_options grp:alt_shift_toggle\n}\n' "$xkb" > /mnt/etc/kiosk/sway.d/keyboard.conf
+install -Dm644 "$O/kiosk.service" /mnt/etc/systemd/system/kiosk.service
+install -Dm644 "$O/brave-policy.json" /mnt/etc/brave/policies/managed/kiosk.json
+install -Dm644 "$O/start.html" /mnt/usr/share/kiosk/start.html
+install -Dm644 "$O/99-kiosk-usb.rules" /mnt/etc/udev/rules.d/99-kiosk-usb.rules
+mkdir -p /mnt/media /mnt/var/lib/kiosk
+
+echo 'kiosk ALL=(root) NOPASSWD: /usr/local/bin/kiosk-update-run' > /mnt/etc/sudoers.d/10-kiosk-update
+chmod 440 /mnt/etc/sudoers.d/10-kiosk-update
+
+mkdir -p /mnt/etc/systemd/journald.conf.d /mnt/etc/systemd/zram-generator.conf.d
+printf '[Journal]\nSystemMaxUse=50M\nStorage=persistent\n' > /mnt/etc/systemd/journald.conf.d/kiosk.conf
+printf '[zram0]\nzram-size = ram / 2\n' > /mnt/etc/systemd/zram-generator.conf
+
+# Boot straight in: no menu, no splash text
+sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/; s/^GRUB_TIMEOUT_STYLE=.*/GRUB_TIMEOUT_STYLE=hidden/' /mnt/etc/default/grub
+sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3"/' /mnt/etc/default/grub
+
+# Restore standard online repos (archinstall left the offline-only config)
+cat > /mnt/etc/pacman.conf <<'EOF'
+[options]
+HoldPkg = pacman glibc
+Architecture = auto
+ParallelDownloads = 5
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+
+[core]
+Include = /etc/pacman.d/mirrorlist
+
+[extra]
+Include = /etc/pacman.d/mirrorlist
+EOF
+echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' > /mnt/etc/pacman.d/mirrorlist
+
+arch-chroot /mnt bash -c '
+    chmod +x /usr/local/bin/kiosk-*
+    sed -i "s/^#en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen
+    systemctl disable getty@tty1.service
+    systemctl enable kiosk.service NetworkManager.service systemd-timesyncd.service seatd.service
+    systemctl set-default graphical.target
+    passwd -l root
+    usermod -aG seat kiosk 2>/dev/null || true
+' || fail "post-install"
+
+sync
+systemctl reboot

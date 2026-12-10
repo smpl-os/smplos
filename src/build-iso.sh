@@ -99,6 +99,8 @@ Editions (stackable):
     -d, --development       Developer tools (OpenChamber, LazyVim, lazygit)
     -a, --ai                AI tools (ollama, etc.)
     --all                   All editions (equivalent to -p -c -m -d -a)
+    --kiosk                 Minimal Brave-only kiosk flavor (Ethernet, auto-updates,
+                            idle suspend, USB video via Brave); ignores editions
 
 Options:
     --compositor NAME       Compositor to build (hyprland, dwm) [default: hyprland]
@@ -140,6 +142,7 @@ SKIP_FLATPAK=""
 SKIP_APPIMAGE=""
 CLEAN_APPS=""
 DOWNLOAD_APPS="1"   # Default: download pre-built binaries from GitHub releases
+KIOSK=""
 PUBLISH_PLUGINS="" # Opt-in: publish compositor plugin .so to its release after build
 
 parse_args() {
@@ -151,6 +154,7 @@ parse_args() {
             -d|--development)   EDITIONS="${EDITIONS:+$EDITIONS,}development"; shift ;;
             -a|--ai)            EDITIONS="${EDITIONS:+$EDITIONS,}ai"; shift ;;
             --all)              EDITIONS="productivity,creators,communication,development,ai"; shift ;;
+            --kiosk)            KIOSK="1"; EDITIONS=""; shift ;;
             --compositor)       COMPOSITOR="$2"; shift 2 ;;
             -r|--release)       RELEASE="1"; shift ;;
             -n|--no-cache)      NO_CACHE="1"; shift ;;
@@ -527,7 +531,9 @@ build_missing_aur_packages() {
 
     # Collect AUR package names from all package lists
     local aur_packages=()
-    for f in "$SCRIPT_DIR/shared/packages-aur.txt" "$SCRIPT_DIR/compositors/${COMPOSITOR}/packages-aur.txt"; do
+    local aur_lists=("$SCRIPT_DIR/shared/packages-aur.txt" "$SCRIPT_DIR/compositors/${COMPOSITOR}/packages-aur.txt")
+    [[ -n "$KIOSK" ]] && aur_lists=("$SCRIPT_DIR/kiosk/packages-aur.txt")
+    for f in "${aur_lists[@]}"; do
         [[ -f "$f" ]] || continue
         while IFS= read -r line; do
             [[ "$line" =~ ^#.*$ || -z "$line" ]] && continue
@@ -535,7 +541,7 @@ build_missing_aur_packages() {
         done < "$f"
     done
     # Edition AUR extras (iterate all stacked editions)
-    if [[ -n "${EDITIONS:-}" ]]; then
+    if [[ -n "${EDITIONS:-}" && -z "$KIOSK" ]]; then
         IFS=',' read -ra _eds <<< "$EDITIONS"
         for _ed in "${_eds[@]}"; do
             local _aur_file="$SCRIPT_DIR/editions/${_ed}/packages-aur-extra.txt"
@@ -1038,7 +1044,10 @@ run_build() {
     # Default: download pre-built releases from GitHub (fast, no Rust toolchain needed).
     # Pass --build-apps to compile locally via build-apps.sh instead.
     local app_bin_dir="$PROJECT_ROOT/.cache/app-binaries"
-    if [[ -n "$DOWNLOAD_APPS" ]]; then
+    if [[ -n "$KIOSK" ]]; then
+        log_info "Kiosk flavor: skipping native smpl-apps"
+        mkdir -p "$app_bin_dir"
+    elif [[ -n "$DOWNLOAD_APPS" ]]; then
         download_prebuilt_apps
     else
         log_info "Building apps locally via build-apps.sh..."
@@ -1057,6 +1066,7 @@ run_build() {
         -v "$app_bin_dir:/build/app-binaries:ro"
         -v "$dictation_dir:/var/cache/smplos/models/whisper"
         -e "COMPOSITOR=$COMPOSITOR"
+        -e "KIOSK=$KIOSK"
         -e "HOST_UID=$(id -u)"
         -e "HOST_GID=$(id -g)"
     )
@@ -1147,7 +1157,7 @@ main() {
     fi
 
     if [[ -z "$SKIP_AUR" ]]; then
-        build_custom_packages
+        [[ -n "$KIOSK" ]] || build_custom_packages
         build_missing_aur_packages
     else
         log_warn "Skipping AUR and custom packages (--skip-aur)"

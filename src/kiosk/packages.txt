@@ -1,0 +1,44 @@
+# Packages installed on the kiosk target (downloaded into the offline mirror).
+base
+linux-lts
+linux-firmware
+intel-ucode
+amd-ucode
+grub
+efibootmgr
+networkmanager
+sudo
+zram-generator
+# Display: sway only as a bare compositor for the browser
+sway
+swayidle
+xorg-xwayland
+seatd
+# Audio
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+# GPU / hardware video decode (VAAPI)
+mesa
+vulkan-intel
+vulkan-radeon
+intel-media-driver
+libva-mesa-driver
+libva-utils
+# Fonts
+noto-fonts
+noto-fonts-cjk
+noto-fonts-emoji
+ttf-dejavu
+# USB sticks
+exfatprogs
+ntfs-3g
+dosfstools
+# Codecs (Brave bundles ffmpeg; these cover system libs)
+ffmpeg
+# Brave AUR update-in-place needs a builder
+base-devel
+git
+curl
+jq

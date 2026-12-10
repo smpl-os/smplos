@@ -1,0 +1,19 @@
+{
+  "BraveRewardsDisabled": true,
+  "BraveWalletDisabled": true,
+  "BraveVPNDisabled": true,
+  "BraveAIChatEnabled": false,
+  "BraveNewsDisabled": true,
+  "BraveTalkDisabled": true,
+  "MetricsReportingEnabled": false,
+  "DefaultBrowserSettingEnabled": false,
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "PasswordManagerEnabled": false,
+  "RestoreOnStartup": 4,
+  "RestoreOnStartupURLs": ["file:///usr/share/kiosk/start.html"],
+  "HomepageLocation": "file:///usr/share/kiosk/start.html",
+  "HomepageIsNewTabPage": false,
+  "ShowHomeButton": true,
+  "AllowFileSelectionDialogs": true
+}

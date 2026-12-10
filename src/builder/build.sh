@@ -23,6 +23,7 @@ WORK_DIR="$CACHE_DIR/work"
 PROFILE_DIR="$CACHE_DIR/profile"
 
 # From environment
+KIOSK="${KIOSK:-}"
 COMPOSITOR="${COMPOSITOR:-hyprland}"
 EDITIONS="${EDITIONS:-}"
 VERBOSE="${VERBOSE:-}"
@@ -212,6 +213,16 @@ MIRRORS
 
 collect_packages() {
     log_step "Collecting package lists"
+
+    if [[ -n "$KIOSK" ]]; then
+        # Live ISO keeps only the releng base + installer tools; the target
+        # system's packages are downloaded to the offline mirror only.
+        ALL_PACKAGES=(gum jq curl openssl archinstall linux-lts)
+        read_package_list "$SRC_DIR/kiosk/packages.txt" GPU_PACKAGES
+        [[ -z "$SKIP_AUR" ]] && read_package_list "$SRC_DIR/kiosk/packages-aur.txt" AUR_PACKAGES
+        log_info "Kiosk: live ${#ALL_PACKAGES[@]}, target ${#GPU_PACKAGES[@]}, AUR ${#AUR_PACKAGES[@]}"
+        return 0
+    fi
     
     local compositor_dir="$SRC_DIR/compositors/$COMPOSITOR"
     
@@ -1122,6 +1133,29 @@ build_hyprland_plugins() {
 ###############################################################################
 # Configure Airootfs
 ###############################################################################
+
+setup_kiosk_airootfs() {
+    log_step "Configuring kiosk airootfs"
+    local airootfs="$PROFILE_DIR/airootfs"
+
+    mkdir -p "$airootfs/root/smplos-kiosk" "$airootfs/var/cache/smplos/mirror" \
+        "$airootfs/etc/systemd/system/getty@tty1.service.d"
+    log_info "Copying offline repository into airootfs..."
+    cp -r --reflink=auto "$OFFLINE_MIRROR_DIR" "$airootfs/var/cache/smplos/mirror/offline"
+
+    cp -r "$SRC_DIR/kiosk/overlay" "$airootfs/root/smplos-kiosk/overlay"
+    cp "$SRC_DIR/kiosk/packages.txt" "$SRC_DIR/kiosk/packages-aur.txt" "$airootfs/root/smplos-kiosk/"
+    cp "$SRC_DIR/kiosk/kiosk-install" "$airootfs/root/.automated_script.sh"
+    chmod +x "$airootfs/root/.automated_script.sh"
+
+    cat > "$airootfs/etc/systemd/system/getty@tty1.service.d/autologin.conf" << 'AUTOLOGIN'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --noclear %I 38400 linux
+AUTOLOGIN
+    echo "smplos-kiosk" > "$airootfs/etc/hostname"
+    echo "LANG=en_US.UTF-8" > "$airootfs/etc/locale.conf"
+}
 
 setup_airootfs() {
     log_step "Configuring airootfs"
@@ -2216,7 +2250,9 @@ build_iso() {
         # m=communication d=development a=ai l=lite
         # e.g. --all → smplos_pcmda_260223-0152.iso
         local ed_slug=""
-        if [[ -n "$EDITIONS" ]]; then
+        if [[ -n "$KIOSK" ]]; then
+            ed_slug="kiosk"
+        elif [[ -n "$EDITIONS" ]]; then
             local -A ed_map=([productivity]=p [creators]=c [communication]=m [development]=d [ai]=a [lite]=l)
             IFS=',' read -ra ed_list <<< "$EDITIONS"
             for ed in "${ed_list[@]}"; do
@@ -2300,6 +2336,17 @@ main() {
     setup_profile
     download_packages
     process_aur_packages
+    if [[ -n "$KIOSK" ]]; then
+        create_repo_database
+        setup_pacman_conf
+        update_package_list
+        update_profiledef
+        setup_kiosk_airootfs
+        setup_boot
+        build_iso
+        log_info "Kiosk build completed successfully!"
+        return 0
+    fi
     download_flatpaks
     download_appimages
     cache_whisper_models

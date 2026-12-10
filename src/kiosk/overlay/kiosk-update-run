@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Root-only automatic updater (sudoers allows the kiosk user to run only this).
+# Brave is AUR-only: rebuild it from the AUR snapshot when a newer version exists.
+set -u
+exec 9>/run/kiosk-update.lock
+flock -n 9 || exit 0
+mkdir -p /var/lib/kiosk
+log() { logger -t kiosk-update "$*"; }
+
+curl -fsS --max-time 15 -o /dev/null https://archlinux.org || { log "offline, skipping"; exit 0; }
+
+before=$(pacman -Q linux-lts brave-bin glibc 2>/dev/null | md5sum)
+
+pacman -Sy --noconfirm archlinux-keyring >/dev/null 2>&1 || true
+pacman -Su --noconfirm >/dev/null 2>&1 || log "pacman -Su failed"
+
+cur=$(pacman -Q brave-bin 2>/dev/null | cut -d' ' -f2)
+new=$(curl -fsS --max-time 20 'https://aur.archlinux.org/rpc/v5/info?arg[]=brave-bin' \
+    | jq -r '.results[0].Version // empty')
+if [[ -n "$new" && "$new" != "$cur" ]]; then
+    id kbuild &>/dev/null || useradd -r -m -d /var/lib/kbuild -s /usr/bin/nologin kbuild
+    work=$(mktemp -d /var/lib/kbuild/brave.XXXXXX)
+    chown kbuild "$work"
+    if runuser -u kbuild -- bash -c "cd '$work' && curl -fsSL https://aur.archlinux.org/cgit/aur.git/snapshot/brave-bin.tar.gz | tar xz && cd brave-bin && makepkg -s --noconfirm --needed" >/dev/null 2>&1; then
+        pacman -U --noconfirm "$work"/brave-bin/brave-bin-*.pkg.tar.zst >/dev/null 2>&1 || log "brave install failed"
+    else
+        log "brave build failed"
+    fi
+    rm -rf "$work"
+fi
+
+date +%s > /var/lib/kiosk/last-update
+paccache -rk1 >/dev/null 2>&1 || true
+
+after=$(pacman -Q linux-lts brave-bin glibc 2>/dev/null | md5sum)
+if [[ "$before" != "$after" ]]; then
+    log "core packages changed, rebooting"
+    systemctl reboot
+fi
