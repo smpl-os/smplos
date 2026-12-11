@@ -188,7 +188,7 @@ smplos_run_as_user() {
         self.assertNotIn("kill", calls)
         self.assertLess(calls.index("hyprctl reload"), calls.index("workspace-ctl enroll"))
 
-    def test_migration_defers_offline_session_and_surfaces_failures(self):
+    def test_migration_defers_offline_session_and_warns_on_bar_failure(self):
         self.migration_fixture()
         self.env["HAVE_HYPRLAND"] = "no"
         result = self.run_bash('source "$MIGRATION"')
@@ -196,7 +196,8 @@ smplos_run_as_user() {
         self.assertEqual(self.log.read_text(), "")
         self.env["HAVE_HYPRLAND"] = "yes"
         self.env["FAIL_BAR"] = "1"
-        self.assertNotEqual(self.run_bash('source "$MIGRATION"', check=False).returncode, 0)
+        result = self.run_bash('source "$MIGRATION"')
+        self.assertIn("bar did not reload", result.stdout)
 
     def test_missing_python_fails_before_any_live_session_action(self):
         self.migration_fixture()
