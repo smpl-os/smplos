@@ -560,9 +560,11 @@ Foreground and border colors stay opaque. Current OpenChamber ignores the old
 `config.backgroundOpacity`; see-through rendering needs
 `OPENCHAMBER_TRANSPARENT_WINDOW=1` with the frameless title bar.
 
-This requires the coordinated OpenChamber fork build with settings and
-preferences file watchers; the older 2.5.2 API integration and an upstream
-custom-theme-folder watcher alone do not establish desktop selection reload.
+Live theme switching through these local files is supported by upstream
+OpenChamber 2.8.1 and later (#6603, #6605); older builds and the former 2.5.2
+API integration do not establish desktop selection reload. Native transparency
+additionally needs a build containing upstream #8127; the published 2.9.1 does
+not include it.
 File publication is not proof of renderer application or native transparency
 readiness. Live alpha still requires a native transparent desktop launch;
 framed or explicitly opaque windows cannot show translucent backgrounds.
