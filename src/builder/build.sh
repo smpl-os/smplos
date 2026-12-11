@@ -2320,7 +2320,24 @@ build_update_tarball() {
 # Main
 ###############################################################################
 
+main_kiosk() {
+    setup_build_env
+    collect_packages
+    setup_profile
+    download_packages
+    process_aur_packages
+    create_repo_database
+    setup_pacman_conf
+    update_package_list
+    update_profiledef
+    setup_kiosk_airootfs
+    setup_boot
+    build_iso
+    log_info "Kiosk build completed successfully!"
+}
+
 main() {
+    [[ -n "$KIOSK" ]] && { main_kiosk; return; }
     log_info "smplOS ISO Builder"
     log_info "=================="
     log_info "Compositor: $COMPOSITOR"
@@ -2336,17 +2353,6 @@ main() {
     setup_profile
     download_packages
     process_aur_packages
-    if [[ -n "$KIOSK" ]]; then
-        create_repo_database
-        setup_pacman_conf
-        update_package_list
-        update_profiledef
-        setup_kiosk_airootfs
-        setup_boot
-        build_iso
-        log_info "Kiosk build completed successfully!"
-        return 0
-    fi
     download_flatpaks
     download_appimages
     cache_whisper_models
