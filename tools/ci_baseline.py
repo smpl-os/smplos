@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -102,6 +103,16 @@ def container_command(policy, runtime, test_filter):
     ]
 
 
+def pull_image(runtime, image, attempts=4):
+    # Registry hiccups are transient; retry instead of failing the pipeline.
+    for attempt in range(1, attempts + 1):
+        if subprocess.run([runtime, "pull", "--platform", "linux/amd64", image]).returncode == 0:
+            return
+        if attempt < attempts:
+            time.sleep(15 * attempt)
+    raise OSError(f"could not pull {image} after {attempts} attempts")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", choices=("docker", "podman"), default="docker")
@@ -117,6 +128,7 @@ def main():
         else:
             print(json.dumps(policy, sort_keys=True), flush=True)
             if not args.check:
+                pull_image(args.runtime, policy["image"])
                 subprocess.run(container_command(policy, args.runtime, args.filter), check=True)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"CI baseline error: {error}", file=sys.stderr)
