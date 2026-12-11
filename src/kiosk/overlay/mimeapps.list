@@ -1,0 +1,14 @@
+[Default Applications]
+video/mp4=kiosk-play.desktop
+video/x-matroska=kiosk-play.desktop
+video/webm=kiosk-play.desktop
+video/x-msvideo=kiosk-play.desktop
+video/quicktime=kiosk-play.desktop
+video/mp2t=kiosk-play.desktop
+audio/mpeg=kiosk-play.desktop
+audio/flac=kiosk-play.desktop
+audio/x-flac=kiosk-play.desktop
+audio/ogg=kiosk-play.desktop
+audio/x-opus+ogg=kiosk-play.desktop
+audio/mp4=kiosk-play.desktop
+audio/x-wav=kiosk-play.desktop

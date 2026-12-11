@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Plays a clicked media file with mpv, queueing the other media in its folder as a playlist.
+set -u
+f=$(realpath -- "$1") || exit 1
+dir=$(dirname -- "$f")
+list=$(mktemp)
+trap 'rm -f "$list"' EXIT
+find "$dir" -maxdepth 1 -type f \( -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.webm' -o -iname '*.avi' -o -iname '*.mov' \
+    -o -iname '*.m4v' -o -iname '*.ts' -o -iname '*.mp3' -o -iname '*.flac' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.m4a' -o -iname '*.wav' \) | sort -V > "$list"
+start=$(grep -nxF -- "$f" "$list" | head -1 | cut -d: -f1)
+mpv --fullscreen --playlist="$list" --playlist-start=$(( ${start:-1} - 1 )) --force-window=yes

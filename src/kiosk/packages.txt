@@ -35,6 +35,9 @@ ttf-dejavu
 exfatprogs
 ntfs-3g
 dosfstools
+# Media: mpv (keyboard-driven, playlists) + pcmanfm file manager for USB sticks
+mpv
+pcmanfm
 # Codecs (Brave bundles ffmpeg; these cover system libs)
 ffmpeg
 # Brave AUR update-in-place needs a builder

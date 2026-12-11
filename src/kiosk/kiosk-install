@@ -85,9 +85,9 @@ archinstall --config user_configuration.json --creds user_credentials.json \
 
 # ── Kiosk overlay ───────────────────────────────────────────────────────────
 O="$KDIR/overlay"
-install -Dm755 "$O/kiosk-session" "$O/kiosk-brave" "$O/kiosk-idle" "$O/kiosk-wake" "$O/kiosk-update-run" \
+install -Dm755 "$O/kiosk-session" "$O/kiosk-brave" "$O/kiosk-idle" "$O/kiosk-wake" "$O/kiosk-update-run" "$O/kiosk-media-watch" "$O/kiosk-play" \
     -t /mnt/usr/local/bin 2>/dev/null || {
-    for f in kiosk-session kiosk-brave kiosk-idle kiosk-wake kiosk-update-run; do
+    for f in kiosk-session kiosk-brave kiosk-idle kiosk-wake kiosk-update-run kiosk-media-watch kiosk-play; do
         install -Dm755 "$O/$f" "/mnt/usr/local/bin/$f"
     done
 }
@@ -98,6 +98,8 @@ install -Dm644 "$O/kiosk.service" /mnt/etc/systemd/system/kiosk.service
 install -Dm644 "$O/brave-policy.json" /mnt/etc/brave/policies/managed/kiosk.json
 install -Dm644 "$O/start.html" /mnt/usr/share/kiosk/start.html
 install -Dm644 "$O/99-kiosk-usb.rules" /mnt/etc/udev/rules.d/99-kiosk-usb.rules
+install -Dm644 "$O/kiosk-play.desktop" /mnt/usr/share/applications/kiosk-play.desktop
+install -Dm644 "$O/mimeapps.list" /mnt/etc/xdg/mimeapps.list
 mkdir -p /mnt/media /mnt/var/lib/kiosk
 
 echo 'kiosk ALL=(root) NOPASSWD: /usr/local/bin/kiosk-update-run' > /mnt/etc/sudoers.d/10-kiosk-update

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Opens the file manager on each newly mounted USB stick (udev automounts to /media/*).
+set -u
+declare -A seen
+while true; do
+    for d in /media/*/; do
+        [[ -d $d ]] || continue
+        [[ -n ${seen[$d]:-} ]] && continue
+        seen[$d]=1
+        pcmanfm "$d" &
+    done
+    for d in "${!seen[@]}"; do [[ -d $d ]] || unset "seen[$d]"; done
+    sleep 2
+done

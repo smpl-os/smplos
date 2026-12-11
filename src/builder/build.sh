@@ -1171,6 +1171,8 @@ setup_kiosk_airootfs() {
 ExecStart=
 ExecStart=-/sbin/agetty --autologin root --noclear %I 38400 linux
 AUTOLOGIN
+    # The live ISO cannot run systemd-coredump; mask its register unit to avoid a boot-time dependency failure
+    ln -sf /dev/null "$airootfs/etc/systemd/system/systemd-coredump-register.service"
     echo "smplos-kiosk" > "$airootfs/etc/hostname"
     echo "LANG=en_US.UTF-8" > "$airootfs/etc/locale.conf"
 }

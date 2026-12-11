@@ -5,6 +5,7 @@ rm -f "$XDG_RUNTIME_DIR/kiosk-active"
 swayidle -w \
     timeout 600 /usr/local/bin/kiosk-idle \
     resume /usr/local/bin/kiosk-wake &
+/usr/local/bin/kiosk-media-watch &
 while true; do
     /usr/local/bin/kiosk-brave
     sleep 1
