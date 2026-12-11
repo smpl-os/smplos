@@ -8,11 +8,15 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+# ISOs, build caches and logs live in the main checkout so every worktree shares
+# one known location (override with SMPLOS_OUTPUT_ROOT).
+OUTPUT_ROOT="${SMPLOS_OUTPUT_ROOT:-$(dirname "$(git -C "$PROJECT_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")}"
+[[ -d "$OUTPUT_ROOT" && "$OUTPUT_ROOT" != "." ]] || OUTPUT_ROOT="$PROJECT_ROOT"
 source "$SCRIPT_DIR/shared/lib/smplos-app-bundle.sh"
 source "$SCRIPT_DIR/shared/lib/smplos-release-package.sh"
 
 # Build log directory (persists across runs for debugging)
-LOG_DIR="$PROJECT_ROOT/.cache/logs"
+LOG_DIR="$OUTPUT_ROOT/.cache/logs"
 mkdir -p "$LOG_DIR"
 BUILD_LOG="$LOG_DIR/build-$(date +%Y%m%d-%H%M%S).log"
 
@@ -1017,20 +1021,20 @@ run_build() {
     [[ -n "$RELEASE" ]]  && log_info "Release: max xz compression"
     [[ -n "$SKIP_AUR" ]] && log_info "Skipping: AUR"
 
-    local release_dir="$PROJECT_ROOT/release"
+    local release_dir="$OUTPUT_ROOT/release"
     mkdir -p "$release_dir"
 
     # Dated build cache: same-day rebuilds reuse packages, new day = fresh
     local build_date
     build_date=$(date +%Y-%m-%d)
-    local cache_dir="$PROJECT_ROOT/.cache/build_${build_date}"
+    local cache_dir="$OUTPUT_ROOT/.cache/build_${build_date}"
     mkdir -p "$cache_dir/pacman" "$cache_dir/offline-repo"
 
-    # Prune old caches (keep last 3 days)
+    # Prune old caches (keep last 2 days)
     # Use sudo because the container creates root-owned files inside these dirs
-    if [[ -d "$PROJECT_ROOT/.cache" ]]; then
-        find "$PROJECT_ROOT/.cache" -maxdepth 1 -name 'build_*' -type d \
-            | sort | head -n -3 | xargs -r sudo rm -rf
+    if [[ -d "$OUTPUT_ROOT/.cache" ]]; then
+        find "$OUTPUT_ROOT/.cache" -maxdepth 1 -name 'build_*' -type d \
+            | sort | head -n -2 | xargs -r sudo rm -rf
     fi
 
     local prebuilt_dir="$PROJECT_ROOT/build/prebuilt"
@@ -1120,6 +1124,8 @@ run_build() {
     echo ""
     log_info "Build complete!"
     ls -lh "$release_dir"/*.iso 2>/dev/null || log_warn "No ISO found in output"
+    log_info "Disk used by build output (delete .cache/build_* or old ISOs to reclaim):"
+    du -sh "$OUTPUT_ROOT/.cache" "$release_dir" 2>/dev/null || true
 }
 
 ###############################################################################
@@ -1171,7 +1177,7 @@ main() {
     # to release/plugins/ up to their GitHub release, so already-running
     # machines install them on the next full 'smplos-update'. Best-effort.
     if [[ -n "$PUBLISH_PLUGINS" ]]; then
-        if [[ -d "$PROJECT_ROOT/release/plugins" ]]; then
+        if [[ -d "$OUTPUT_ROOT/release/plugins" ]]; then
             log_info "Publishing compositor plugin(s) to their GitHub release..."
             "$SCRIPT_DIR/builder/publish-plugins.sh" \
                 || log_warn "Plugin publish failed (build still succeeded)"
