@@ -28,12 +28,16 @@ layouts="${layouts//[[:space:]]/}"
 variants="${variants//[[:space:]]/}"
 options="${options//[[:space:]]/}"
 switch_option="grp:alt_space_toggle"
-options="${options//,$switch_option/}"
-options="${options//$switch_option,/}"
-options="${options//$switch_option/}"
-options="${options#,}"
-options="${options%,}"
+# Alt+Shift belongs to layout-toggle; any other grp: switch option conflicts.
+options=$(tr ',' '\n' <<<"$options" | grep -v '^grp:' | paste -sd, -)
 options="${options:+$options,}$switch_option"
+canonical="kb_options = $options"
+if ! grep -qxF "    $canonical" "$INPUT_CONF"; then
+    tmp=$(mktemp "$INPUT_CONF.XXXXXX") &&
+        sed "s/^\(\s*\)kb_options\s*=.*/\1$canonical/" "$INPUT_CONF" >"$tmp" &&
+        mv -f "$tmp" "$INPUT_CONF"
+    log "normalized kb_options in input.conf"
+fi
 
 if [[ -z "$layouts" ]]; then
     log "no layouts resolved from input.conf, exiting"
