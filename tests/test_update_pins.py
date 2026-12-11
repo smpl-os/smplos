@@ -133,13 +133,18 @@ class PinPlanTests(unittest.TestCase):
         for installed, available, policy in (
             ("0.56.2-1", "", 'HYPRLAND_SERIES="0.56"\n'),
             ("0.56.2-1", "0.57.0-1", 'HYPRLAND_SERIES="$(id)"\n'),
-            ("0.57.0-1", "0.57.1-1", 'HYPRLAND_SERIES="0.56"\n'),
         ):
             with self.subTest(installed=installed, available=available):
                 self.fixture.packages["hyprland"] = installed
                 self.available = available
                 (self.policy / "critical-bundle.conf").write_text(policy)
                 self.assertTrue(self.plan().report["errors"])
+
+    def test_installed_newer_series_is_retained_not_refused_when_repo_is_newer(self):
+        self.fixture.packages["hyprland"] = "0.57.0-1"
+        self.available = "0.57.1-1"
+        (self.policy / "critical-bundle.conf").write_text('HYPRLAND_SERIES="0.56"\n')
+        self.assertEqual(self.plan().report["errors"], [])
 
     def test_deferred_aur_provider_pins_repository_consumers_atomically(self):
         self.fixture.foreign = {"lib32-tesseract"}
