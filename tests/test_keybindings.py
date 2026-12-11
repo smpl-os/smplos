@@ -390,7 +390,10 @@ class CheckerSelfTests(Scratch):
         entries = loader.pair(model.load_sources(sources), loader.record(sources, popup=False))
         with native.Verifier() as verifier:
             found = {(item.label, item.rule) for item in verifier.check(entries)}
-        self.assertEqual({("SUPER+NOSUCHKEY", "native"), ("SUPER+K", "native-expression")}, found)
+        # Hyprland 0.57 rejects the bad dispatcher while parsing the config, 0.56 only when evaluated.
+        self.assertEqual({"SUPER+NOSUCHKEY", "SUPER+K"}, {label for label, _ in found})
+        self.assertIn(("SUPER+NOSUCHKEY", "native"), found)
+        self.assertTrue(found & {("SUPER+K", "native"), ("SUPER+K", "native-expression")})
 
     def test_the_verifier_overrides_hyprlands_root_check_only_when_running_as_root(self):
         """CI containers run as root, where Hyprland will not load a config without the override."""
