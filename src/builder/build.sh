@@ -1101,6 +1101,24 @@ mirror_package_file() {
         | sort -V | tail -n1
 }
 
+require_approved_hyprland_series() {
+    [[ "$COMPOSITOR" == "hyprland" ]] || return 0
+    local package
+    package=$(mirror_package_file hyprland)
+    [[ -n "$package" ]] || return 0
+    # The ISO must ship the Hyprland series Update OS approves; otherwise the
+    # first update on a fresh install hits a series mismatch it cannot resolve.
+    local approved shipped
+    approved=$(sed -n 's/^HYPRLAND_SERIES="\{0,1\}\([0-9]*\.[0-9]*\)"\{0,1\}.*/\1/p' \
+        "$SRC_DIR/shared/update-policy/critical-bundle.conf" | head -n1)
+    shipped=$(basename "$package" | sed -n 's/^hyprland-\(1:\)\{0,1\}\([0-9]*\.[0-9]*\)\..*/\2/p')
+    if [[ -n "$approved" && "$shipped" != "$approved" && -z "${SMPLOS_ALLOW_HYPRLAND_MISMATCH:-}" ]]; then
+        log_error "ISO would ship Hyprland ${shipped:-?} but the approved series is $approved (src/shared/update-policy/critical-bundle.conf)."
+        log_error "Validate the new series and raise HYPRLAND_SERIES, or set SMPLOS_ALLOW_HYPRLAND_MISMATCH=1."
+        exit 1
+    fi
+}
+
 build_hyprland_plugins() {
     local src="$SRC_DIR/compositors/hyprland/plugins"
     [[ "$COMPOSITOR" == "hyprland" && -d "$src" ]] || return 0
@@ -2327,6 +2345,7 @@ main_kiosk() {
     download_packages
     process_aur_packages
     create_repo_database
+    require_approved_hyprland_series
     setup_pacman_conf
     update_package_list
     update_profiledef
