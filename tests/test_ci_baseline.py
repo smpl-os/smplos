@@ -75,11 +75,23 @@ class BaselinePolicyTests(unittest.TestCase):
 
     def test_container_or_archive_failure_is_not_converted_to_success(self):
         with mock.patch.object(sys, "argv", ["ci_baseline.py"]), \
+                mock.patch.object(ci_baseline, "pull_image"), \
                 mock.patch.object(ci_baseline.subprocess, "run",
                                   side_effect=subprocess.CalledProcessError(1, ["docker"])) as run, \
                 contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(ci_baseline.main(), 1)
             self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_image_pull_retries_then_fails_loudly(self):
+        failed = mock.Mock(returncode=1)
+        with mock.patch.object(ci_baseline.subprocess, "run", side_effect=[failed, failed, mock.Mock(returncode=0)]) as run, \
+                mock.patch.object(ci_baseline.time, "sleep"):
+            ci_baseline.pull_image("docker", "img")
+            self.assertEqual(run.call_count, 3)
+        with mock.patch.object(ci_baseline.subprocess, "run", return_value=failed), \
+                mock.patch.object(ci_baseline.time, "sleep"):
+            with self.assertRaises(OSError):
+                ci_baseline.pull_image("docker", "img")
 
 
 class InstalledBaselineTests(unittest.TestCase):
