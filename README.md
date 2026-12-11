@@ -553,8 +553,12 @@ custom theme named `smplos-<theme>` and publishes the desktop selection in the
 existing version-1 `preferences.json`. **Only local files are used: no theme
 control APIs, capability requests, or API fallback.** Amber keeps its actual
 black/orange palette, not a nearest built-in substitute. Light/dark variant
-follows `light.mode`; background-only opacity follows `app_background_opacity`,
-then explicit `popup_opacity`, then 1.0. Foreground colors stay opaque.
+follows `light.mode`; background opacity follows `app_background_opacity`,
+then explicit `popup_opacity`, then 1.0, and is encoded as `#rrggbbaa` alpha on
+`surface.background`, `surface.muted` and `surface.elevated` only (opaque at 1.0).
+Foreground and border colors stay opaque. Current OpenChamber ignores the old
+`config.backgroundOpacity`; see-through rendering needs
+`OPENCHAMBER_TRANSPARENT_WINDOW=1` with the frameless title bar.
 
 This requires the coordinated OpenChamber fork build with settings and
 preferences file watchers; the older 2.5.2 API integration and an upstream

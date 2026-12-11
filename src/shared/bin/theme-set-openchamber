@@ -31,6 +31,10 @@ SYNTAX = {
 }
 
 
+# Only these surfaces carry alpha; OpenChamber activates see-through rendering from them.
+ALPHA_ROLES = {"surface": ("background", "muted", "elevated")}
+
+
 def warn(message):
     print(f"theme-set-openchamber: {message}", file=sys.stderr)
 
@@ -62,6 +66,11 @@ def palette(current):
         group: {role: colors[key] for role, key in roles.items()}
         for group, roles in ROLES.items()
     }
+    if opacity < 1:
+        suffix = f"{round(opacity * 255):02x}"
+        for group, roles in ALPHA_ROLES.items():
+            for role in roles:
+                mapped[group][role] += suffix
     mapped["syntax"] = {"base": {role: colors[key] for role, key in SYNTAX.items()}}
     return {
         "metadata": {
@@ -69,7 +78,6 @@ def palette(current):
             "variant": "light" if (theme / "light.mode").exists() else "dark",
         },
         "colors": mapped,
-        "config": {"backgroundOpacity": opacity},
     }
 
 

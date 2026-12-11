@@ -80,10 +80,16 @@ class OpenChamberThemeTests(unittest.TestCase):
                 with path.open("rb") as source:
                     colors = sync.tomllib.load(source)
                 self.assertEqual(theme["metadata"]["id"], f"smplos-{path.parent.name}")
-                self.assertEqual(theme["colors"]["surface"]["background"], colors["background"])
-                self.assertEqual(theme["colors"]["surface"]["foreground"], colors["foreground"])
+                opacity = float(colors.get("app_background_opacity", colors.get("popup_opacity", 1)))
+                suffix = "" if opacity == 1 else f"{round(opacity * 255):02x}"
+                self.assertNotIn("config", theme)
+                for role, key in (("background", "background"), ("muted", "surface"),
+                                  ("elevated", "bg_light")):
+                    self.assertEqual(theme["colors"]["surface"][role], colors[key] + suffix)
+                for role, key in (("foreground", "foreground"), ("mutedForeground", "muted")):
+                    self.assertEqual(theme["colors"]["surface"][role], colors[key])
+                self.assertEqual(theme["colors"]["interactive"]["border"], colors["bg_lighter"])
                 self.assertEqual(theme["colors"]["primary"]["base"], colors["accent"])
-                self.assertEqual(theme["config"]["backgroundOpacity"], float(colors["app_background_opacity"]))
                 self.assertEqual(theme["metadata"]["variant"],
                                  "light" if (path.parent / "light.mode").exists() else "dark")
                 self.assertEqual(theme, sync.palette(self.current))
@@ -365,6 +371,10 @@ class OpenChamberThemeTests(unittest.TestCase):
             self.assertNotIn("OpenChamber theme sync failed", result.stderr)
             theme_path = demo / "themes" / f"smplos-{name}.json"
             self.assertEqual(json.loads(theme_path.read_bytes()), sync.palette(self.current))
+            surface = json.loads(theme_path.read_bytes())["colors"]["surface"]
+            translucent = name != "amber"
+            self.assertEqual(len(surface["background"]), 9 if translucent else 7)
+            self.assertEqual(len(surface["foreground"]), 7)
             actual = json.loads((demo / "preferences.json").read_bytes())
             self.assertEqual(actual["fields"]["themeId"]["surfaces"]["desktop"]["value"],
                              f"smplos-{name}")
