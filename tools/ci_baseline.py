@@ -24,7 +24,12 @@ Server = https://archive.archlinux.org/repos/$1/extra/os/x86_64
 EOF
 # Double -u moves the ENTIRE bootstrap system to the snapshot, including downgrades.
 # Never install just an old compositor against current rolling libraries.
-pacman --config /tmp/smplos-ci-pacman.conf -Syyuu --noconfirm --needed hyprland python lua libxkbcommon
+# The archive mirror is intermittently slow; retry the whole transaction.
+for attempt in 1 2 3 4; do
+    pacman --config /tmp/smplos-ci-pacman.conf -Syyuu --noconfirm --needed hyprland python lua libxkbcommon && break
+    [ "$attempt" = 4 ] && exit 1
+    sleep $((attempt * 15))
+done
 pacman --config /tmp/smplos-ci-pacman.conf -Dk
 export XDG_RUNTIME_DIR=/tmp/smplos-ci-runtime
 mkdir -m 700 "$XDG_RUNTIME_DIR"
