@@ -529,6 +529,27 @@ build_custom_packages() {
 # Build Missing AUR Packages (with retries and proper DNS)
 ###############################################################################
 
+# Print the current AUR version (pkgver-pkgrel) of a package; fails if unknown.
+aur_package_version() {
+    local json version
+    json=$(curl -fsS --max-time 20 "https://aur.archlinux.org/rpc/v5/info?arg%5B%5D=$1") || return 1
+    version=$(sed -n 's/.*"Version":"\([^"]*\)".*/\1/p' <<< "$json")
+    [[ "$version" =~ ^[0-9A-Za-z._:+~-]+$ ]] || return 1
+    printf '%s\n' "$version"
+}
+
+# A cached build is reused only if it matches the current AUR version; if the
+# AUR cannot be queried, any cached build is accepted.
+aur_prebuilt_current() {
+    local directory="$1" package="$2" version
+    version=$(aur_package_version "$package") || version=""
+    if [[ -z "$version" ]]; then
+        log_warn "Cannot query AUR version of $package; reusing any cached build"
+        version='[0-9]*-*'
+    fi
+    compgen -G "$directory/$package-$version-*.pkg.tar.*" >/dev/null
+}
+
 build_missing_aur_packages() {
     local prebuilt_dir="$PROJECT_ROOT/build/prebuilt"
     mkdir -p "$prebuilt_dir"
@@ -561,7 +582,7 @@ build_missing_aur_packages() {
     # Check which need building
     local need_build=()
     for pkg in "${aur_packages[@]}"; do
-        if ! ls "$prebuilt_dir"/${pkg}-[0-9]*-*-*.pkg.tar.* &>/dev/null; then
+        if ! aur_prebuilt_current "$prebuilt_dir" "$pkg"; then
             need_build+=("$pkg")
         else
             log_info "Found prebuilt: $pkg"

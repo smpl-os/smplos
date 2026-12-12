@@ -57,6 +57,22 @@ if smplos_latest_package "$tmp/broken" nemo-smpl >"$tmp/broken.log" 2>&1; then
 fi
 grep -q 'Cannot read package metadata' "$tmp/broken.log" || fail "missing metadata error"
 
+# Cached AUR builds must match the current AUR version, not merely exist.
+eval "$(sed -n '/^aur_package_version()/,/^}/p;/^aur_prebuilt_current()/,/^}/p' "$ROOT/src/build-iso.sh")"
+log_warn() { :; }
+AUR_STUB='{"results":[{"Name":"oc","Version":"2.10.0-1"}]}'
+curl() { [[ -n "$AUR_STUB" ]] && printf '%s\n' "$AUR_STUB"; }
+mkdir -p "$tmp/aur"
+touch "$tmp/aur/oc-2.9.0-1-x86_64.pkg.tar.zst"
+if aur_prebuilt_current "$tmp/aur" oc; then fail "stale AUR cache reused"; fi
+touch "$tmp/aur/oc-2.10.0-1-x86_64.pkg.tar.zst"
+aur_prebuilt_current "$tmp/aur" oc || fail "current AUR cache rejected"
+AUR_STUB='' ; rm "$tmp/aur/oc-2.10.0-1-x86_64.pkg.tar.zst"
+aur_prebuilt_current "$tmp/aur" oc || fail "offline AUR lookup ignored cache"
+AUR_STUB='{"results":[{"Version":"2.10.0-1; rm -rf"}]}'
+aur_package_version oc >/dev/null && fail "unsafe AUR version accepted"
+unset -f curl
+
 # Reproduce a same-day cache with an older package and repo database already present.
 cp "$PREBUILT_DIR/nemo-smpl-1.4.9-1-x86_64.pkg.tar.xz" "$OFFLINE_MIRROR_DIR/"
 cp "$PREBUILT_DIR/nemo-smpl-1.4.49-1-x86_64.pkg.tar.zst" "$OFFLINE_MIRROR_DIR/"
