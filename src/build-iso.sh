@@ -100,7 +100,7 @@ Editions (stackable):
     -p, --productivity      Office & workflow (LibreOffice, KeePassXC, etc.)
     -c, --creators          Design & media (OBS, Kdenlive, GIMP)
     -m, --communication     Chat & calls (Discord, Signal, Slack, etc.)
-    -d, --development       Developer tools (OpenChamber, LazyVim, lazygit)
+    -d, --development       Developer tools (LazyVim, lazygit)
     -a, --ai                AI tools (ollama, etc.)
     --all                   All editions (equivalent to -p -c -m -d -a)
     --kiosk                 Minimal Brave-only kiosk flavor (Ethernet, auto-updates,

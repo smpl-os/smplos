@@ -41,3 +41,6 @@ control-surface
 
 # Hyprland plugins/extras (optional)
 # hyprland-plugins-git
+
+# OpenChamber: shipped in every edition
+openchamber-arch-bin

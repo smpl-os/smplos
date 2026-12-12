@@ -1,2 +1,1 @@
 # smplOS Development Edition -- extra AUR packages
-openchamber-arch-bin
