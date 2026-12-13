@@ -85,9 +85,9 @@ archinstall --config user_configuration.json --creds user_credentials.json \
 
 # ── Kiosk overlay ───────────────────────────────────────────────────────────
 O="$KDIR/overlay"
-install -Dm755 "$O/kiosk-session" "$O/kiosk-brave" "$O/kiosk-idle" "$O/kiosk-wake" "$O/kiosk-update-run" "$O/kiosk-media-watch" "$O/kiosk-play" "$O/kiosk-focus" "$O/kiosk-close" "$O/kiosk-run" \
+install -Dm755 "$O/kiosk-session" "$O/kiosk-brave" "$O/kiosk-idle" "$O/kiosk-wake" "$O/kiosk-update-run" "$O/kiosk-media-watch" "$O/kiosk-play" "$O/kiosk-focus" "$O/kiosk-close" "$O/kiosk-run" "$O/kiosk-diag" \
     -t /mnt/usr/local/bin 2>/dev/null || {
-    for f in kiosk-session kiosk-brave kiosk-idle kiosk-wake kiosk-update-run kiosk-media-watch kiosk-play kiosk-focus kiosk-close kiosk-run; do
+    for f in kiosk-session kiosk-brave kiosk-idle kiosk-wake kiosk-update-run kiosk-media-watch kiosk-play kiosk-focus kiosk-close kiosk-run kiosk-diag; do
         install -Dm755 "$O/$f" "/mnt/usr/local/bin/$f"
     done
 }
@@ -142,6 +142,7 @@ arch-chroot /mnt bash -c '
     systemctl set-default graphical.target
     passwd -l root
     usermod -aG seat kiosk 2>/dev/null || true
+    usermod -aG systemd-journal kiosk 2>/dev/null || true
 ' || fail "post-install"
 
 sync
