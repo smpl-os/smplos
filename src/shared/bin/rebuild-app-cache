@@ -227,6 +227,14 @@ Input Device;smplos-settings audio;settings;audio-input-microphone;1
 EOF
 }
 
+# ── Search-only aliases for the file manager ──
+# "Files" is the visible launcher entry; these let "nemo" and "file browser"
+# find it too. Each launches a new window, independent of any open one.
+emit_file_manager_aliases() {
+  command -v nemo >/dev/null 2>&1 || return 0
+  printf '%s;nemo;apps;system-file-manager;1\n' "Nemo" "File Browser" "File Manager"
+}
+
 # ── Merge deep-link entries from settings app index ──
 # The settings binary writes a per-card search index to settings_index.
 # Each line:  Label;settings --tab X --highlight "Label";settings;
@@ -269,6 +277,7 @@ merge_settings_deep_links() {
   scan_desktop_dirs
   scan_appimages
   emit_settings
+  emit_file_manager_aliases
   merge_settings_deep_links
 } | sort -s -t';' -k1,1 -f | awk -F';' '!seen[tolower($1)]++' > "$CACHE_TMP"
 
