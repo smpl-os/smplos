@@ -542,6 +542,12 @@ aur_package_version() {
 # AUR cannot be queried, any cached build is accepted.
 aur_prebuilt_current() {
     local directory="$1" package="$2" version
+    # Packages with a pinned local recipe are built by build_custom_packages;
+    # never replace them with a newer AUR build.
+    if [[ -f "$SCRIPT_DIR/shared/pkgbuilds/$package/PKGBUILD" ]]; then
+        compgen -G "$directory/$package-*.pkg.tar.*" >/dev/null
+        return
+    fi
     version=$(aur_package_version "$package") || version=""
     if [[ -z "$version" ]]; then
         log_warn "Cannot query AUR version of $package; reusing any cached build"
