@@ -1185,7 +1185,7 @@ main() {
     fi
 
     if [[ -z "$SKIP_AUR" ]]; then
-        [[ -n "$KIOSK" ]] || build_custom_packages
+        build_custom_packages
         build_missing_aur_packages
     else
         log_warn "Skipping AUR and custom packages (--skip-aur)"

@@ -1,3 +1,1 @@
 brave-bin
-mullvad-vpn-bin
-nemo-smpl
