@@ -138,6 +138,7 @@ arch-chroot /mnt bash -c '
     sed -i "s/^#en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen
     systemctl disable getty@tty1.service
     systemctl enable mullvad-daemon.service systemd-oomd.service kiosk.service NetworkManager.service systemd-timesyncd.service seatd.service
+    systemctl mask ModemManager.service bluetooth.service NetworkManager-wait-online.service man-db.timer
     systemctl set-default graphical.target
     passwd -l root
     usermod -aG seat kiosk 2>/dev/null || true

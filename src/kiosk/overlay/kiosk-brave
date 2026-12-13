@@ -6,4 +6,8 @@ exec brave \
     --disable-session-crashed-bubble \
     --hide-crash-restore-bubble \
     --no-first-run \
-    --disk-cache-size=104857600
+    --disk-cache-size=104857600 \
+    --renderer-process-limit=4 \
+    --disable-background-networking \
+    --disable-component-update \
+    --js-flags=--max-old-space-size=768
