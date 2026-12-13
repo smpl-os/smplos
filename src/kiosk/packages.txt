@@ -19,6 +19,9 @@ pipewire
 pipewire-pulse
 pipewire-alsa
 wireplumber
+pipewire-jack
+gst-plugin-pipewire
+libpulse
 # GPU / hardware video decode (VAAPI)
 mesa
 vulkan-intel
