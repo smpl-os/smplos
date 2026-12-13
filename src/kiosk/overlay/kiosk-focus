@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# kiosk-focus APP_ID [COMMAND...]: focus the window with APP_ID, else launch COMMAND.
+app=$1; shift
+if swaymsg "[app_id=\"$app\"] focus" 2>/dev/null | grep -q '"success": *true'; then exit 0; fi
+exec "${@:-$app}"

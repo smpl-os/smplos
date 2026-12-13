@@ -45,3 +45,7 @@ base-devel
 git
 curl
 jq
+# Terminal, system monitor, passwords
+foot
+btop
+keepassxc

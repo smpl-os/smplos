@@ -85,9 +85,9 @@ archinstall --config user_configuration.json --creds user_credentials.json \
 
 # ── Kiosk overlay ───────────────────────────────────────────────────────────
 O="$KDIR/overlay"
-install -Dm755 "$O/kiosk-session" "$O/kiosk-brave" "$O/kiosk-idle" "$O/kiosk-wake" "$O/kiosk-update-run" "$O/kiosk-media-watch" "$O/kiosk-play" \
+install -Dm755 "$O/kiosk-session" "$O/kiosk-brave" "$O/kiosk-idle" "$O/kiosk-wake" "$O/kiosk-update-run" "$O/kiosk-media-watch" "$O/kiosk-play" "$O/kiosk-focus" \
     -t /mnt/usr/local/bin 2>/dev/null || {
-    for f in kiosk-session kiosk-brave kiosk-idle kiosk-wake kiosk-update-run kiosk-media-watch kiosk-play; do
+    for f in kiosk-session kiosk-brave kiosk-idle kiosk-wake kiosk-update-run kiosk-media-watch kiosk-play kiosk-focus; do
         install -Dm755 "$O/$f" "/mnt/usr/local/bin/$f"
     done
 }
@@ -105,8 +105,9 @@ mkdir -p /mnt/media /mnt/var/lib/kiosk
 echo 'kiosk ALL=(root) NOPASSWD: /usr/local/bin/kiosk-update-run' > /mnt/etc/sudoers.d/10-kiosk-update
 chmod 440 /mnt/etc/sudoers.d/10-kiosk-update
 
-mkdir -p /mnt/etc/systemd/journald.conf.d /mnt/etc/systemd/zram-generator.conf.d
+mkdir -p /mnt/etc/systemd/journald.conf.d /mnt/etc/systemd/zram-generator.conf.d /mnt/etc/sysctl.d
 printf '[Journal]\nSystemMaxUse=50M\nStorage=persistent\n' > /mnt/etc/systemd/journald.conf.d/kiosk.conf
+printf 'vm.swappiness=100\nvm.page-cluster=0\n' > /mnt/etc/sysctl.d/99-kiosk.conf
 printf '[zram0]\nzram-size = ram / 2\n' > /mnt/etc/systemd/zram-generator.conf
 
 # Boot straight in: no menu, no splash text
@@ -134,7 +135,7 @@ arch-chroot /mnt bash -c '
     chmod +x /usr/local/bin/kiosk-*
     sed -i "s/^#en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen
     systemctl disable getty@tty1.service
-    systemctl enable kiosk.service NetworkManager.service systemd-timesyncd.service seatd.service
+    systemctl enable mullvad-daemon.service systemd-oomd.service kiosk.service NetworkManager.service systemd-timesyncd.service seatd.service
     systemctl set-default graphical.target
     passwd -l root
     usermod -aG seat kiosk 2>/dev/null || true
