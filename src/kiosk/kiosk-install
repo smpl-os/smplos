@@ -114,7 +114,7 @@ printf '[zram0]\nzram-size = ram / 2\n' > /mnt/etc/systemd/zram-generator.conf
 
 # Boot straight in: no menu, no splash text
 sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/; s/^GRUB_TIMEOUT_STYLE=.*/GRUB_TIMEOUT_STYLE=hidden/' /mnt/etc/default/grub
-sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3"/' /mnt/etc/default/grub
+sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 mem_sleep_default=deep"/' /mnt/etc/default/grub
 
 # Restore standard online repos (archinstall left the offline-only config)
 cat > /mnt/etc/pacman.conf <<'EOF'
