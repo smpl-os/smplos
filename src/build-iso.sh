@@ -1070,8 +1070,9 @@ run_build() {
     # Pass --build-apps to compile locally via build-apps.sh instead.
     local app_bin_dir="$PROJECT_ROOT/.cache/app-binaries"
     if [[ -n "$KIOSK" ]]; then
-        log_info "Kiosk flavor: skipping native smpl-apps"
+        log_info "Kiosk flavor: skipping native smpl-apps (st-wl only)"
         mkdir -p "$app_bin_dir"
+        bash "$SCRIPT_DIR/fetch-st.sh"
     elif [[ -n "$DOWNLOAD_APPS" ]]; then
         download_prebuilt_apps
     else

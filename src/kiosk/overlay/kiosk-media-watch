@@ -7,7 +7,7 @@ while true; do
         [[ -d $d ]] || continue
         [[ -n ${seen[$d]:-} ]] && continue
         seen[$d]=1
-        pcmanfm "$d" &
+        nemo "$d" &
     done
     for d in "${!seen[@]}"; do [[ -d $d ]] || unset "seen[$d]"; done
     sleep 2

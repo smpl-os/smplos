@@ -1163,6 +1163,8 @@ setup_kiosk_airootfs() {
 
     cp -r "$SRC_DIR/kiosk/overlay" "$airootfs/root/smplos-kiosk/overlay"
     cp "$SRC_DIR/kiosk/packages.txt" "$SRC_DIR/kiosk/packages-aur.txt" "$airootfs/root/smplos-kiosk/"
+    cp /build/app-binaries/st-wl /build/app-binaries/st-wl.info "$airootfs/root/smplos-kiosk/overlay/" \
+        || log_error "st-wl missing from /build/app-binaries (did fetch-st.sh run?)"
     cp "$SRC_DIR/kiosk/kiosk-install" "$airootfs/root/.automated_script.sh"
     chmod +x "$airootfs/root/.automated_script.sh"
 

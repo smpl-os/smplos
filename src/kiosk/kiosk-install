@@ -85,12 +85,14 @@ archinstall --config user_configuration.json --creds user_credentials.json \
 
 # ── Kiosk overlay ───────────────────────────────────────────────────────────
 O="$KDIR/overlay"
-install -Dm755 "$O/kiosk-session" "$O/kiosk-brave" "$O/kiosk-idle" "$O/kiosk-wake" "$O/kiosk-update-run" "$O/kiosk-media-watch" "$O/kiosk-play" "$O/kiosk-focus" \
+install -Dm755 "$O/kiosk-session" "$O/kiosk-brave" "$O/kiosk-idle" "$O/kiosk-wake" "$O/kiosk-update-run" "$O/kiosk-media-watch" "$O/kiosk-play" "$O/kiosk-focus" "$O/kiosk-close" "$O/kiosk-run" \
     -t /mnt/usr/local/bin 2>/dev/null || {
-    for f in kiosk-session kiosk-brave kiosk-idle kiosk-wake kiosk-update-run kiosk-media-watch kiosk-play kiosk-focus; do
+    for f in kiosk-session kiosk-brave kiosk-idle kiosk-wake kiosk-update-run kiosk-media-watch kiosk-play kiosk-focus kiosk-close kiosk-run; do
         install -Dm755 "$O/$f" "/mnt/usr/local/bin/$f"
     done
 }
+install -Dm755 "$O/st-wl" /mnt/usr/local/bin/st-wl
+[[ -f "$O/st-wl.info" ]] && tic -sx "$O/st-wl.info" -o /mnt/usr/share/terminfo
 install -Dm644 "$O/sway.conf" /mnt/etc/kiosk/sway.conf
 mkdir -p /mnt/etc/kiosk/sway.d
 printf 'input type:keyboard {\n    xkb_layout "%s"\n    xkb_options grp:alt_shift_toggle\n}\n' "$xkb" > /mnt/etc/kiosk/sway.d/keyboard.conf
