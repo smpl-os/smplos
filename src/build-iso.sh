@@ -563,7 +563,7 @@ build_missing_aur_packages() {
     # Collect AUR package names from all package lists
     local aur_packages=()
     local aur_lists=("$SCRIPT_DIR/shared/packages-aur.txt" "$SCRIPT_DIR/compositors/${COMPOSITOR}/packages-aur.txt")
-    [[ -n "$KIOSK" ]] && aur_lists=("$SCRIPT_DIR/kiosk/packages-aur.txt")
+    [[ -n "$KIOSK" ]] && aur_lists=("$SCRIPT_DIR/kiosk/packages-aur.txt" "$SCRIPT_DIR/kiosk/packages-local.txt")
     for f in "${aur_lists[@]}"; do
         [[ -f "$f" ]] || continue
         while IFS= read -r line; do

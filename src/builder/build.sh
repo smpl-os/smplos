@@ -220,6 +220,7 @@ collect_packages() {
         ALL_PACKAGES=(gum jq curl openssl archinstall linux-lts)
         read_package_list "$SRC_DIR/kiosk/packages.txt" GPU_PACKAGES
         [[ -z "$SKIP_AUR" ]] && read_package_list "$SRC_DIR/kiosk/packages-aur.txt" AUR_PACKAGES
+        read_package_list "$SRC_DIR/kiosk/packages-local.txt" AUR_PACKAGES
         log_info "Kiosk: live ${#ALL_PACKAGES[@]}, target ${#GPU_PACKAGES[@]}, AUR ${#AUR_PACKAGES[@]}"
         return 0
     fi
@@ -1162,7 +1163,7 @@ setup_kiosk_airootfs() {
     cp -r --reflink=auto "$OFFLINE_MIRROR_DIR" "$airootfs/var/cache/smplos/mirror/offline"
 
     cp -r "$SRC_DIR/kiosk/overlay" "$airootfs/root/smplos-kiosk/overlay"
-    cp "$SRC_DIR/kiosk/packages.txt" "$SRC_DIR/kiosk/packages-aur.txt" "$airootfs/root/smplos-kiosk/"
+    cp "$SRC_DIR/kiosk/packages.txt" "$SRC_DIR/kiosk/packages-aur.txt" "$SRC_DIR/kiosk/packages-local.txt" "$airootfs/root/smplos-kiosk/"
     cp /build/app-binaries/st-wl /build/app-binaries/st-wl.info "$airootfs/root/smplos-kiosk/overlay/" \
         || log_error "st-wl missing from /build/app-binaries (did fetch-st.sh run?)"
     cp "$SRC_DIR/kiosk/kiosk-install" "$airootfs/root/.automated_script.sh"

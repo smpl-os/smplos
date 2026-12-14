@@ -51,7 +51,7 @@ main_start=$((boot_start + boot_size))
 main_size=$(( disk_size / mib * mib - main_start - mib ))
 
 pw_hash=$(openssl passwd -6 "$(openssl rand -base64 24)")
-packages=$(grep -v '^[[:space:]]*#' "$KDIR/packages.txt" | awk 'NF{print $1}' | cat - "$KDIR/packages-aur.txt" | jq -R . | jq -s .)
+packages=$(grep -v '^[[:space:]]*#' "$KDIR/packages.txt" | awk 'NF{print $1}' | cat - "$KDIR/packages-aur.txt" <(grep -v '^[[:space:]]*#' "$KDIR/packages-local.txt") | jq -R . | jq -s .)
 
 jq -n --arg disk "$disk" --arg tz "$timezone" --arg kb "$console" --argjson pk "$packages" \
     --argjson bs "$boot_start" --argjson bz "$boot_size" --argjson ms "$main_start" --argjson mz "$main_size" '
@@ -137,7 +137,9 @@ arch-chroot /mnt bash -c '
     chmod +x /usr/local/bin/kiosk-*
     sed -i "s/^#en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen
     systemctl disable getty@tty1.service
-    systemctl enable mullvad-daemon.service systemd-oomd.service kiosk.service NetworkManager.service systemd-timesyncd.service seatd.service
+    for u in kiosk.service mullvad-daemon.service systemd-oomd.service NetworkManager.service systemd-timesyncd.service seatd.service; do
+        systemctl enable "$u" || echo "WARNING: could not enable $u"
+    done
     systemctl mask ModemManager.service bluetooth.service NetworkManager-wait-online.service man-db.timer
     systemctl set-default graphical.target
     passwd -l root
