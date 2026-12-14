@@ -114,7 +114,12 @@ printf '[zram0]\nzram-size = ram / 2\n' > /mnt/etc/systemd/zram-generator.conf
 
 # Boot straight in: no menu, no splash text
 sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/; s/^GRUB_TIMEOUT_STYLE=.*/GRUB_TIMEOUT_STYLE=hidden/' /mnt/etc/default/grub
-sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 mem_sleep_default=deep"/' /mnt/etc/default/grub
+sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 mem_sleep_default=deep fbcon=font:TER16x32"/' /mnt/etc/default/grub
+
+# Large text for HiDPI screens: GRUB menu, early kernel console, and systemd console
+echo 'FONT=ter-v32n' > /mnt/etc/vconsole.conf
+grep -q '^GRUB_GFXMODE=' /mnt/etc/default/grub || echo 'GRUB_GFXMODE=1920x1080,auto' >> /mnt/etc/default/grub
+echo 'GRUB_GFXPAYLOAD_LINUX=keep' >> /mnt/etc/default/grub
 
 # Restore standard online repos (archinstall left the offline-only config)
 cat > /mnt/etc/pacman.conf <<'EOF'
@@ -145,6 +150,10 @@ arch-chroot /mnt bash -c '
     passwd -l root
     usermod -aG seat kiosk 2>/dev/null || true
     usermod -aG systemd-journal kiosk 2>/dev/null || true
+    mkdir -p /boot/grub/fonts
+    grub-mkfont -s 32 -o /boot/grub/fonts/kiosk.pf2 /usr/share/fonts/TTF/DejaVuSansMono.ttf \
+        && echo "GRUB_FONT=/boot/grub/fonts/kiosk.pf2" >> /etc/default/grub
+    grub-mkconfig -o /boot/grub/grub.cfg
 ' || fail "post-install"
 
 sync

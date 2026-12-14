@@ -101,3 +101,4 @@ bubblewrap
 libarchive
 sqlite
 libisofs
+terminus-font
