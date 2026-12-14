@@ -2,6 +2,8 @@
 # Opens the file manager on each newly mounted USB stick (udev automounts to /media/*).
 set -u
 declare -A seen
+# Mounts already present at login (e.g. the install stick) never open a window.
+for d in /media/*/; do [[ -d $d ]] && seen[$d]=1; done
 while true; do
     for d in /media/*/; do
         [[ -d $d ]] || continue
