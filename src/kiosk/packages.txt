@@ -79,6 +79,7 @@ glib2
 glibc
 gvfs
 gvfs-mtp
+udisks2
 hicolor-icon-theme
 json-glib
 libexif

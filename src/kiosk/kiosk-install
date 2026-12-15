@@ -99,7 +99,6 @@ printf 'input type:keyboard {\n    xkb_layout "%s"\n    xkb_options grp:alt_shif
 install -Dm644 "$O/kiosk.service" /mnt/etc/systemd/system/kiosk.service
 install -Dm644 "$O/brave-policy.json" /mnt/etc/brave/policies/managed/kiosk.json
 install -Dm644 "$O/start.html" /mnt/usr/share/kiosk/start.html
-install -Dm644 "$O/99-kiosk-usb.rules" /mnt/etc/udev/rules.d/99-kiosk-usb.rules
 install -Dm644 "$O/kiosk-play.desktop" /mnt/usr/share/applications/kiosk-play.desktop
 install -Dm644 "$O/mimeapps.list" /mnt/etc/xdg/mimeapps.list
 mkdir -p /mnt/media /mnt/var/lib/kiosk
