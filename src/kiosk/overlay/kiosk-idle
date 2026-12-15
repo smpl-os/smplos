@@ -24,5 +24,9 @@ if (( now - last > 43200 )); then
 fi
 
 swaymsg 'output * power off' >/dev/null 2>&1 || true
+if [[ $(/usr/local/bin/kiosk-power) == poweroff ]]; then
+    systemctl poweroff
+    exit 0
+fi
 systemctl suspend
 swaymsg 'output * power on' >/dev/null 2>&1 || true
