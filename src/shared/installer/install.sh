@@ -33,6 +33,10 @@ echo "==> Enabling local printing and DNS-SD resolution..."
 chrootable_systemctl_enable cups.socket
 chrootable_systemctl_enable avahi-daemon.service
 
+# Idle timers (lock / screen off / suspend) for every user, present or future;
+# the per-user skel symlink alone was missing on installed systems.
+sudo systemctl --global enable hypridle.service || echo "    WARNING: failed to enable hypridle for all users"
+
 echo "==> Configuring desktop environment..."
 
 # Install AUR packages from the offline mirror
