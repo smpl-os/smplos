@@ -776,7 +776,11 @@ create_repo_database() {
         exit 1
     fi
     # Retain cached archives, but never let their glob order downgrade the repo.
-    repo-add --new --prevent-downgrade "$OFFLINE_MIRROR_DIR/offline.db.tar.gz" "${pkg_files[@]}" || {
+    # Rebuild the database from scratch: --new skips entries already present,
+    # so a re-downloaded archive of the same version kept its old checksum and
+    # pacstrap then rejected it as corrupted.
+    rm -f -- "$OFFLINE_MIRROR_DIR"/offline.db* "$OFFLINE_MIRROR_DIR"/offline.files*
+    repo-add --prevent-downgrade "$OFFLINE_MIRROR_DIR/offline.db.tar.gz" "${pkg_files[@]}" || {
         log_error "Failed to create repo database"
         exit 1
     }
