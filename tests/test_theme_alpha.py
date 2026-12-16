@@ -48,6 +48,9 @@ class AlphaContractTests(unittest.TestCase):
                 colors = read_colors(path)
                 self.assertEqual(colors["app_background_opacity"], colors["popup_opacity"])
                 for key in ("opacity_active", "opacity_inactive", "browser_opacity", "messenger_opacity"):
+                    if path.parent.name == "matrix-hud" and key == "browser_opacity":
+                        self.assertEqual(colors[key], "1.0")  # Brave stays opaque by user request
+                        continue
                     self.assertEqual(colors[key], colors["app_background_opacity"])
                 if path.parent.name in ("matrix", "amber", "grafium"):
                     self.assertEqual(app_background_opacity(colors), "1.0")
@@ -163,13 +166,13 @@ dofile(arg[1])
         fragment = fragment.split("# Rofi theme", 1)[0]
         with tempfile.TemporaryDirectory() as temporary:
             result = subprocess.run(
-                ["bash", "-c", 'set -e; SRC_DIR=$1; skel=$2; seed() {\n'
+                ["bash", "-c", 'set -e; SRC_DIR=$1; skel=$2; default_theme=matrix-hud; seed() {\n'
                  + fragment + '\n}; seed', "seed", str(SRC), temporary],
                 text=True, capture_output=True, timeout=5,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((Path(temporary) / ".config/smplos/nemo-theme.css").read_bytes(),
-                             (SRC / "shared/themes/catppuccin/nemo.css").read_bytes())
+                             (SRC / "shared/themes/matrix-hud/nemo.css").read_bytes())
 
 
 class GenerationTests(unittest.TestCase):
