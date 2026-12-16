@@ -538,7 +538,7 @@ if [[ "$1" == is-enabled ]]; then echo "${UNIT_POLICY:-disabled}"; exit; fi
             option = "" if chroot else "--now "
             self.assertEqual(
                 self.call_text(),
-                f"service enable {option}cups.socket\nservice enable {option}avahi-daemon.service\n",
+                f"service enable {option}cups.socket\nservice enable {option}avahi-daemon.service\nservice --global enable hypridle.service\n",
             )
             self.calls.unlink()
 
