@@ -319,7 +319,7 @@ cat <<EOF | sudo tee /etc/greetd/config.toml
 vt = "next"
 
 [default_session]
-command = "tuigreet --remember-session --cmd smplos-start-session"
+command = "smplos-greeter"
 user = "greeter"
 
 [initial_session]
