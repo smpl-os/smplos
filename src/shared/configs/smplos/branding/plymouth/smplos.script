@@ -111,7 +111,9 @@ bullet.image = Image("bullet.png");
 
 entry.sprite = Sprite(entry.image);
 entry.x = Window.GetWidth()/2 - entry.image.GetWidth() / 2;
-entry.y = logo.sprite.GetY() + logo.image.GetHeight() + 40;
+# logo.png is a large transparent canvas (glow/rays); the lettering sits centered, with its
+# lowest point about 56px below the canvas center. Place the entry 50px under the lettering.
+entry.y = logo.sprite.GetY() + logo.image.GetHeight() / 2 + 56 + 50;
 entry.sprite.SetPosition(entry.x, entry.y, 10001);
 entry.sprite.SetOpacity(0);
 
