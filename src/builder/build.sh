@@ -1401,10 +1401,11 @@ DCONF_PROFILE
         done
     fi
 
-    # Deploy default wallpaper (catppuccin theme)
-    if [[ -d "$SRC_DIR/shared/themes/catppuccin/backgrounds" ]]; then
+    # Deploy default wallpaper (default theme: first sorted background)
+    local default_theme="matrix-hud"
+    if [[ -d "$SRC_DIR/shared/themes/$default_theme/backgrounds" ]]; then
         log_info "Deploying default wallpaper"
-        local default_bg=$(find "$SRC_DIR/shared/themes/catppuccin/backgrounds" -maxdepth 1 -type f \( -name '*.jpg' -o -name '*.png' \) | sort | head -1)
+        local default_bg=$(find "$SRC_DIR/shared/themes/$default_theme/backgrounds" -maxdepth 1 -type f \( -name '*.jpg' -o -name '*.png' \) | sort | head -1)
         if [[ -n "$default_bg" ]]; then
             local ext="${default_bg##*.}"
             # To skel (for live ISO session)
@@ -1441,14 +1442,14 @@ DCONF_PROFILE
             cp "$SRC_DIR/shared/configs/smplos/dc-highlighters.json" "$smplos_skel_data/dc-highlighters.json"
         fi
         
-        # Pre-set catppuccin as the active theme for live session
+        # Pre-set the default theme as the active theme for live session
         # Each theme ships all its configs pre-baked, just copy the whole dir
         mkdir -p "$skel/.config/smplos/current/theme"
-        echo "catppuccin" > "$skel/.config/smplos/current/theme.name"
-        cp -r "$SRC_DIR/shared/themes/catppuccin/"* "$skel/.config/smplos/current/theme/"
+        echo "$default_theme" > "$skel/.config/smplos/current/theme.name"
+        cp -r "$SRC_DIR/shared/themes/$default_theme/"* "$skel/.config/smplos/current/theme/"
         
         # Link pre-baked configs into app config dirs for live session
-        local theme_src="$SRC_DIR/shared/themes/catppuccin"
+        local theme_src="$SRC_DIR/shared/themes/$default_theme"
         install -Dm644 "$theme_src/nemo.css" "$skel/.config/smplos/nemo-theme.css"
         mkdir -p "$skel/.config/hypr" && cp "$theme_src/hyprland.conf" "$skel/.config/hypr/theme.conf" 2>/dev/null || true
         cp "$theme_src/hyprlock.conf" "$skel/.config/hypr/hyprlock-theme.conf" 2>/dev/null || true

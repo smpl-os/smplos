@@ -231,9 +231,9 @@ if command -v dictation-prime &>/dev/null && command -v voxtype &>/dev/null; the
   dictation-prime || echo "    WARNING: dictation-prime failed (exit $?)"
 fi
 
-# Apply default theme (catppuccin) to generate all config files
+# Apply default theme (matrix-hud) to generate all config files
 echo "==> Setting default theme..."
-theme-set catppuccin || echo "    WARNING: theme-set failed (exit $?)"
+theme-set matrix-hud || echo "    WARNING: theme-set failed (exit $?)"
 
 # Set Fish as default shell
 if command -v fish &>/dev/null; then

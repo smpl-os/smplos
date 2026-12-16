@@ -18,8 +18,8 @@ configuration {
 /*****----- Global Properties -----*****/
 * {
     font:                        "JetBrainsMono Nerd Font 10";
-    background:                  rgba(2,10,4,0.85);
-    background-alt:              rgba(13,26,13,0.85);
+    background:                  rgba(2,10,4,0.50);
+    background-alt:              rgba(13,26,13,0.50);
     background-solid:            #020a04;
     foreground:                  #00FF00;
     foreground-dim:              #55BB55;

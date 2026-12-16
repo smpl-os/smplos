@@ -1075,7 +1075,7 @@ menuitem:disabled accelerator {
  * Selections and controls are overlays; menus/dialogs remain opaque. */
 .nemo-window.smplos-native-alpha:not(.nemo-desktop-window),
 .nemo-quick-preview.smplos-native-alpha {
-    background-color: alpha(#020a04, 0.85);
+    background-color: alpha(#020a04, 0.50);
     background-image: none;
 }
 
