@@ -224,7 +224,7 @@ class ThemeSwitchingTests(unittest.TestCase):
         self.assertIn('"editor.fontSize": 15', settings.read_text())
         calls = self.log.read_text()
         self.assertEqual(calls.count("bar-ctl reload\n"), 3)
-        self.assertEqual(calls.count("theme-bg-next \n"), 3)
+        self.assertEqual(calls.count("theme-bg-next --default\n"), 3)
         self.assertEqual(calls.count("theme-set-st \n"), 3)
         self.assertEqual(list(self.current.glob(".theme-set.*")), [self.current / ".theme-set.lock"])
 
