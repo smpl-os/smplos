@@ -1405,7 +1405,7 @@ DCONF_PROFILE
     local default_theme="matrix-hud"
     if [[ -d "$SRC_DIR/shared/themes/$default_theme/backgrounds" ]]; then
         log_info "Deploying default wallpaper"
-        local default_bg=$(find "$SRC_DIR/shared/themes/$default_theme/backgrounds" -maxdepth 1 -type f \( -name '*.jpg' -o -name '*.png' \) | sort | head -1)
+        local default_bg=$(find "$SRC_DIR/shared/themes/$default_theme/backgrounds" -maxdepth 1 -type f \( -name '*.jpg' -o -name '*.png' \) | sort | head -1)  # still only; live video is a theme background
         if [[ -n "$default_bg" ]]; then
             local ext="${default_bg##*.}"
             # To skel (for live ISO session)

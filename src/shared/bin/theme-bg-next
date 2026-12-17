@@ -10,12 +10,20 @@ FALLBACK_BACKGROUNDS="$HOME/Pictures/Wallpapers/"
 CURRENT_BG_LINK="$HOME/.config/smplos/current/background"
 CUSTOM_BG_FILE="$HOME/.config/smplos/wallpaper.custom"
 
+is_video() { [[ "${1,,}" =~ \.(mp4|webm|mkv)$ ]]; }
+can_play_video() { [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v mpvpaper &>/dev/null; }
+
 set_wallpaper() {
   if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
-    while read -r pid; do
-      kill "$pid"
-    done < <(pgrep -u "$UID" -x swaybg)
+    pkill -u "$UID" -x swaybg; pkill -u "$UID" -x mpvpaper
     sleep 0.1
+    if [[ "$1" == -i ]] && is_video "$(readlink -f "$2")"; then
+      if can_play_video; then
+        setsid mpvpaper -p -o "no-audio loop hwdec=auto panscan=1.0" '*' "$(readlink -f "$2")" &>/dev/null &
+        return
+      fi
+      return 1
+    fi
     setsid swaybg "$@" &>/dev/null &
   elif [[ -n "${DISPLAY:-}" ]]; then
     case "$1" in
@@ -44,8 +52,15 @@ _bg_dirs=()
 [[ -d "$THEME_BACKGROUNDS" ]] && _bg_dirs+=("$THEME_BACKGROUNDS")
 
 mapfile -d '' -t BACKGROUNDS < <(
-  [[ ${#_bg_dirs[@]} -gt 0 ]] && find -L "${_bg_dirs[@]}" -maxdepth 1 -type f \( -name '*.jpg' -o -name '*.png' -o -name '*.jpeg' -o -name '*.webp' \) -print0 2>/dev/null | sort -z -u
+  [[ ${#_bg_dirs[@]} -gt 0 ]] && find -L "${_bg_dirs[@]}" -maxdepth 1 -type f \( -name '*.jpg' -o -name '*.png' -o -name '*.jpeg' -o -name '*.webp' -o -name '*.mp4' -o -name '*.webm' \) -print0 2>/dev/null | sort -z -u
 )
+
+# Live (video) wallpapers need Wayland + mpvpaper; otherwise use stills only
+if ! can_play_video; then
+  _stills=()
+  for _f in "${BACKGROUNDS[@]}"; do is_video "$_f" || _stills+=("$_f"); done
+  BACKGROUNDS=("${_stills[@]}")
+fi
 
 # Only fall back to ~/Pictures/Wallpapers if the theme has NO backgrounds directory
 # (not merely an empty one — an empty dir means the theme intentionally uses solid color)
@@ -62,7 +77,10 @@ fi
 
 # Pick a random background (avoid repeating the current one)
 current_name=$(basename "$(readlink "$CURRENT_BG_LINK" 2>/dev/null)" 2>/dev/null)
-if [[ ${#BACKGROUNDS[@]} -le 1 ]]; then
+if [[ "${1:-}" == "--default" ]] && is_video "${BACKGROUNDS[0]:-}"; then
+  # Theme ships a live wallpaper as its first background: use it on theme change
+  next_index=0
+elif [[ ${#BACKGROUNDS[@]} -le 1 ]]; then
   next_index=0
 else
   while true; do

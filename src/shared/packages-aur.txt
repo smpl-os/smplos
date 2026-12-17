@@ -11,6 +11,9 @@ dunst-smplos
 # Screenshot annotation tool (pre-compiled binary)
 satty-bin
 
+# Live (video) wallpaper player for animated theme backgrounds (Wayland)
+mpvpaper
+
 # Brave browser (pre-compiled binary from AUR)
 brave-bin
 

@@ -219,7 +219,7 @@ if [[ -f "$CURRENT_THEME_PATH/tide.theme" ]] && command -v fish &>/dev/null; the
 fi
 
 # Set wallpaper from theme backgrounds
-theme-bg-next || die "Cannot apply theme background"
+theme-bg-next --default || die "Cannot apply theme background"
 
 # =========================================================================
 # RESTART COMPONENTS — apply new theme live
