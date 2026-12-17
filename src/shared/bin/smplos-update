@@ -556,6 +556,17 @@ run_optional() {
     fi
 }
 
+deploy_boot_splash() {
+    local src="$SMPLOS_PATH/repo/src/shared/configs/smplos/branding/plymouth"
+    local dst=/usr/share/plymouth/themes/smplos
+    [[ -d "$src" && -d "$dst" ]] || return 0
+    diff -rq "$src" "$dst" >/dev/null 2>&1 && return 0
+    echo "  Updating boot splash theme..."
+    sudo cp -rf "$src/." "$dst/" || return 1
+    sudo mkinitcpio -P || return 1
+    mark_reboot_pending
+}
+
 update_flatpak_scope() {
     local scope="$1" attempt transcript status
     local flatpak_command=(flatpak "--$scope")
@@ -720,7 +731,8 @@ system_upgrade() {
     fi
     if [[ "$(stack_versions)" != "$before" ]]; then
         mark_reboot_pending
-        echo "  Hyprland, the kernel or the graphics driver changed — reboot when convenient."
+        echo "  Hyprland, the kernel or the graphics driver changed — REBOOT NOW after this update finishes."
+        echo "  The running session can crash until you do (driver/library mismatch)."
     fi
 }
 
@@ -1105,6 +1117,7 @@ if [[ $CORE_VERIFIED -eq 1 ]] && check_update_power; then
     echo "── Optional apps and configurations ──"
     if [[ "$UPDATE_MODE" == full ]]; then
         run_optional "App configurations/migrations" smplos-os-update --optional
+        run_optional "Boot splash" deploy_boot_splash
     fi
 else
     optional_warning "Optional apps/configurations deferred: verified core update and external power are required."
