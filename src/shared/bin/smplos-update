@@ -79,35 +79,6 @@ if [[ $EUID -ne 0 ]]; then
     echo legacy-polkit >> "$CALLS"
 fi
 
-# ── Restore invoker context after pkexec ─────────────────────────────────────
-# pkexec strips the environment, so once we re-enter as root, $HOME is /root
-# and $USER is root. But every smplOS path — SMPLOS_PATH, the git repo,
-# migration markers, update log dir, hypr configs — is anchored on the
-# INVOKING user's $HOME. Without this block, the entire update silently
-# no-ops against /root/.local/share/smplos/repo (which does not exist), and
-# nothing ever lands on disk. This bug ("I press Update OS but nothing
-# happens") was invisible because git errors were being swallowed downstream.
-#
-# We derive the invoker from PKEXEC_UID (set by pkexec) or SUDO_UID (set by
-# sudo), resolve /etc/passwd, then rewrite HOME/USER/LOGNAME. Also expose
-# SMPLOS_INVOKER_* so nested scripts (smplos-os-update, smplos-migrate) can
-# runuser back to the invoker for user-owned file operations.
-if [[ $EUID -eq 0 ]]; then
-    _invoker_uid="${PKEXEC_UID:-${SUDO_UID:-}}"
-    if [[ -n "${_invoker_uid:-}" && "$_invoker_uid" != "0" ]]; then
-        _invoker_ent="$(getent passwd "$_invoker_uid" 2>/dev/null || true)"
-        if [[ -n "$_invoker_ent" ]]; then
-            export SMPLOS_INVOKER_UID="$_invoker_uid"
-            export SMPLOS_INVOKER_USER="$(cut -d: -f1 <<<"$_invoker_ent")"
-            export SMPLOS_INVOKER_HOME="$(cut -d: -f6 <<<"$_invoker_ent")"
-            export HOME="$SMPLOS_INVOKER_HOME"
-            export USER="$SMPLOS_INVOKER_USER"
-            export LOGNAME="$SMPLOS_INVOKER_USER"
-        fi
-    fi
-    unset _invoker_uid _invoker_ent
-fi
-
 UPDATE_SCRIPT=$(mktemp "$TMPDIR"/smplos-update.XXXXXX.sh)
 
 # Write mode into the script (unquoted heredoc for variable substitution)
@@ -118,18 +89,6 @@ PREAMBLE
 
 # Append the body (single-quoted: no substitution; uses UPDATE_MODE set above)
 cat >> "$UPDATE_SCRIPT" << 'EOF'
-set -o pipefail
-UPDATE_FAILED=0
-# Set only when this run's system upgrade completed; gates the bundle.
-SYSTEM_UPGRADED=0
-
-# pkexec sanitizes PATH to a hardcoded minimal set that does NOT include
-# /tmp/tmpf7ql5g7m/system/usr/local/bin — but every smplOS management script (smplos-os-update,
-# smplos-update-apps, smplos-migrate, heal-paru, smplos-check-shadows, …)
-# lives there. Without this line, `command -v smplos-os-update` returns
-# nothing under pkexec and steps 1 and 3 silently no-op, which is exactly
-# the "Update OS button appears to run but nothing gets updated" bug.
-export PATH="/tmp/tmpf7ql5g7m/system/usr/local/sbin:/tmp/tmpf7ql5g7m/system/usr/local/bin:$PATH"
 
 SMPLOS_PATH="${SMPLOS_PATH:-$HOME/.local/share/smplos}"
 POLICY_DIR="$SMPLOS_PATH/repo/src/shared/update-policy"
@@ -155,7 +114,6 @@ APPS_EXTRA_IGNORE=(pacman libalpm)
 CRITICAL_PACKAGES=()
 CRITICAL_IGNORE=""
 APPS_MODE_IGNORE=""
-HYPRLAND_SERIES=""
 NETWORK_OK=1
 
 csv_join() {
@@ -182,88 +140,6 @@ load_critical_packages() {
 
     CRITICAL_IGNORE=$(csv_join "${CRITICAL_PACKAGES[@]}")
     APPS_MODE_IGNORE=$(csv_join "${CRITICAL_PACKAGES[@]}" "${APPS_EXTRA_IGNORE[@]}")
-
-    # The Hyprland series smplOS has validated, e.g. "0.56" (read, not sourced).
-    HYPRLAND_SERIES=""
-    if [[ -f "$CRITICAL_BUNDLE_FILE" ]]; then
-        HYPRLAND_SERIES=$(sed -n \
-            's/^HYPRLAND_SERIES="\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\)"\{0,1\}[[:space:]]*\(#.*\)\{0,1\}$/\1/p' \
-            "$CRITICAL_BUNDLE_FILE" | head -n1)
-    fi
-}
-
-# Upgrades of the stack through system_upgrade are expected, not drift.
-refresh_bundle_snapshot() {
-    [[ -s "$BUNDLE_SNAPSHOT_FILE" ]] || return 0
-    local pkgs=()
-    mapfile -t pkgs < <(awk '{print $1}' "$BUNDLE_SNAPSHOT_FILE")
-    pacman -Q "${pkgs[@]}" 2>/dev/null > "$BUNDLE_SNAPSHOT_FILE.tmp" \
-        && mv -f "$BUNDLE_SNAPSHOT_FILE.tmp" "$BUNDLE_SNAPSHOT_FILE"
-    rm -f "$BUNDLE_SNAPSHOT_FILE.tmp"
-}
-
-# Versions that need a reboot (or at least a new session) when they change.
-stack_versions() {
-    pacman -Q hyprland xdg-desktop-portal-hyprland aquamarine linux linux-lts \
-        linux-zen nvidia-open-dkms nvidia-utils nvidia-580xx-dkms 2>/dev/null
-}
-
-# Read by smplos-reboot-notify (end of this run and at every login).
-REBOOT_MARKER="$HOME/.local/state/smplos/reboot-pending"
-
-mark_reboot_pending() {
-    mkdir -p "${REBOOT_MARKER%/*}"
-    # boot_id, so the marker expires by itself after a reboot.
-    tr -d '-' < /proc/sys/kernel/random/boot_id > "$REBOOT_MARKER" 2>/dev/null || return 0
-    if [[ -n "${SMPLOS_INVOKER_UID:-}" ]]; then
-        chown "$SMPLOS_INVOKER_UID" "$REBOOT_MARKER" 2>/dev/null || true
-    fi
-    return 0
-}
-
-# Upgrade the whole system in ONE transaction. While Arch ships the Hyprland
-# series smplOS validated, the stack moves with everything else: holding
-# hyprland back while its libraries move is a partial upgrade that fails
-# ("installing aquamarine breaks dependency ... required by hyprland"), and
-# installing it separately later can pair it with older system libraries than
-# it was built against (Hyprland then cannot start). A newer series stays
-# held back until smplOS validates it by raising HYPRLAND_SERIES.
-system_upgrade() {
-    local available before held=0
-    if ! sudo pacman -Sy --noconfirm; then
-        echo "  WARNING: could not refresh package databases (check internet/mirrors)"
-        UPDATE_FAILED=1
-        return 0
-    fi
-    # pacman translates field labels; read them in the C locale.
-    available=$(LC_ALL=C pacman -Si hyprland 2>/dev/null | awk '/^Version/ {print $3; exit}')
-    if [[ -z "$HYPRLAND_SERIES" || -z "$available" ]]; then
-        # Without a known series or version, keep the previous behaviour.
-        held=1
-        echo "  Holding Hyprland: could not compare its version with the supported series."
-    elif [[ "$available" != "$HYPRLAND_SERIES".* ]]; then
-        held=1
-        echo "  Holding Hyprland $available: smplOS supports the $HYPRLAND_SERIES series."
-    fi
-    before=$(stack_versions)
-    if [[ $held -eq 0 ]] && sudo pacman -Su --noconfirm; then
-        SYSTEM_UPGRADED=1
-        refresh_bundle_snapshot
-    elif [[ $held -eq 1 ]] && sudo pacman -Su --noconfirm --ignore "$CRITICAL_IGNORE"; then
-        SYSTEM_UPGRADED=1
-        refresh_bundle_snapshot
-    else
-        echo "  WARNING: system update failed"
-        if [[ $held -eq 1 ]]; then
-            echo "  Other packages already need Hyprland $available, which smplOS has not"
-            echo "  validated yet. System updates resume once an smplOS update supports it."
-        fi
-        UPDATE_FAILED=1
-    fi
-    if [[ "$(stack_versions)" != "$before" ]]; then
-        mark_reboot_pending
-        echo "  Hyprland, the kernel or the graphics driver changed — reboot when convenient."
-    fi
 }
 
 critical_bundle_prompt_and_apply() {
@@ -288,7 +164,6 @@ critical_bundle_prompt_and_apply() {
     local bundle_desc="${DESCRIPTION:-Critical stack update}"
     local bundle_reboot="${REBOOT_REQUIRED:-1}"
     local bundle_packages_raw="${PACKAGES:-}"
-    local optional_packages_raw="${PACKAGES_IF_INSTALLED:-}"
 
     [[ -n "$bundle_id" && -n "$bundle_packages_raw" ]] || return 0
 
@@ -297,15 +172,7 @@ critical_bundle_prompt_and_apply() {
     [[ -f "$APPLIED_BUNDLE_FILE" ]] && applied_id=$(<"$APPLIED_BUNDLE_FILE")
 
     if [[ "$applied_id" == "$bundle_id" ]]; then
-        return 0
-    fi
-
-    # Install only on a fully updated system, so new packages are built for
-    # the system libraries that are actually installed.
-    if [[ "${SYSTEM_UPGRADED:-0}" -ne 1 ]]; then
-        echo "── Critical bundle ──"
-        echo "  Skipped $bundle_id until the system update above completes."
-        echo
+        # Bundle already applied → hyprland is at the pinned version.
         return 0
     fi
 
@@ -314,15 +181,6 @@ critical_bundle_prompt_and_apply() {
     local bundle_packages=()
     read -r -a bundle_packages <<< "$bundle_packages_raw"
     [[ ${#bundle_packages[@]} -gt 0 ]] || return 0
-
-    # Refreshed only where installed under exactly that name: `pacman -Q`
-    # also matches a package that merely provides it (nvidia-580xx-utils
-    # provides nvidia-utils and conflicts with it).
-    local optional_packages=() optional
-    read -r -a optional_packages <<< "$optional_packages_raw"
-    for optional in "${optional_packages[@]}"; do
-        [[ "$(pacman -Qq "$optional" 2>/dev/null)" == "$optional" ]] && bundle_packages+=("$optional")
-    done
 
     echo "── Critical bundle ──"
     echo "  Applying $bundle_id: $bundle_desc"
@@ -337,7 +195,10 @@ critical_bundle_prompt_and_apply() {
         done
         echo "  ✓ Critical bundle applied: $bundle_id"
         if [[ "$bundle_reboot" == "1" ]]; then
-            mark_reboot_pending
+            # Write reboot-pending marker (boot_id so it self-expires on reboot)
+            mkdir -p "$(dirname "$STATE_DIR")/smplos"
+            cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '-' \
+                > "$STATE_DIR/reboot-pending" || true
             echo "  Reboot required — you will be reminded when you close this window."
         fi
     else
@@ -379,42 +240,6 @@ detect_network() {
     fi
 }
 
-prepare_pacman_transaction() {
-    [[ "$NETWORK_OK" -eq 1 ]] || return 0
-
-    if ! pacman -Qq qemu-block-gluster >/dev/null 2>&1; then
-        return 0
-    fi
-
-    echo "── Pacman preflight ──"
-    if ! sudo pacman -Sy --noconfirm >/dev/null 2>&1; then
-        echo "  WARNING: could not refresh package database for preflight"
-        echo
-        return 0
-    fi
-
-    if ! pacman -Si qemu-common 2>/dev/null | grep -qE '^Conflicts With.*qemu-block-gluster'; then
-        echo "  qemu-block-gluster installed, but current qemu-common does not conflict"
-        echo
-        return 0
-    fi
-
-    echo "  Removing obsolete qemu-block-gluster update blocker"
-    if pacman -Qq qemu-full >/dev/null 2>&1; then
-        echo "  Temporarily removing old qemu-full meta-package"
-        if sudo pacman -R --noconfirm qemu-full qemu-block-gluster; then
-            sudo pacman -S --needed --noconfirm qemu-full \
-                && echo "  Restored qemu-full meta-package without qemu-block-gluster" \
-                || echo "  WARNING: qemu-full restore failed; concrete QEMU packages remain installed"
-        else
-            echo "  WARNING: could not remove qemu-full/qemu-block-gluster"
-        fi
-    elif ! sudo pacman -R --noconfirm qemu-block-gluster; then
-        echo "  WARNING: could not remove qemu-block-gluster"
-    fi
-    echo
-}
-
 # Note: We're already running as root (elevated via pkexec),
 # so sudo calls are just for safety/compatibility. No password needed.
 
@@ -453,27 +278,14 @@ echo
 
 # ── Step 1: smplOS system files (git pull + sync scripts + migrations) ───────
 # Only in full mode — these aren't "app" updates.
-# Always print the section header BEFORE the guard so a silent skip is
-# impossible to hide. Every failure mode has an audit trail in the log.
-echo "── smplOS system files ──"
-if [[ "$UPDATE_MODE" != "full" ]]; then
-    echo "  Skipped: mode=$UPDATE_MODE (only runs in --mode full)"
-elif ! command -v smplos-os-update &>/dev/null; then
-    echo "  WARNING: smplos-os-update not found in PATH (\$PATH=$PATH)"
-    UPDATE_FAILED=1
-else
-    smplos-os-update 2>&1 || { echo "  WARNING: smplos-os-update failed (exit $?)"; UPDATE_FAILED=1; }
-    # Reload the critical-packages list AFTER smplos-os-update has git-pulled
-    # the repo. Otherwise the ignore list handed to pacman -Syu below is the
-    # STALE one from before the pull — meaning a policy change (e.g. removing
-    # linux-lts from ignore) doesn't take effect until the SECOND click. This
-    # was the whole reason customer machines never rolled forward hyprland.
-    load_critical_packages
+if [[ "$UPDATE_MODE" == "full" ]]; then
+    if command -v smplos-os-update &>/dev/null; then
+        smplos-os-update 2>&1 || echo "    WARNING: OS file update failed (exit $?)"
+    fi
+    echo
 fi
-echo
 
 # ── Step 2: Official repos ───────────────────────────────────────────────────
-prepare_pacman_transaction
 if [[ "$UPDATE_MODE" == "apps" ]]; then
     echo "── Pacman (apps only) ──"
     if [[ "$NETWORK_OK" -eq 0 ]]; then
@@ -482,34 +294,25 @@ if [[ "$UPDATE_MODE" == "apps" ]]; then
         echo "  WARNING: pacman update failed (check internet/mirrors)"
     fi
 else
-    echo "── Pacman ──"
+    echo "── Pacman (excluding critical stack) ──"
     if [[ "$NETWORK_OK" -eq 0 ]]; then
         echo "  Skipped: no internet connection"
-    else
-        system_upgrade
+    elif ! sudo pacman -Syu --noconfirm --ignore "$CRITICAL_IGNORE"; then
+        echo "  WARNING: pacman update failed (check internet/mirrors)"
     fi
 fi
 echo
 
 # ── Step 4: Forked smplOS apps (GitHub releases) ────────────────────────────
-# Always print the header BEFORE the guard: a silent skip here was the bug
-# where Update OS would appear to succeed but never actually fetch new
-# settings/app-center/etc. binaries from GitHub.
-echo "── smplOS Apps ──"
-if [[ "$NETWORK_OK" -eq 0 ]]; then
-    echo "  Skipped: no internet connection"
-    UPDATE_FAILED=1
-elif ! command -v smplos-update-apps &>/dev/null; then
-    echo "  WARNING: smplos-update-apps not found in PATH (\$PATH=$PATH)"
-    UPDATE_FAILED=1
-else
-    # Signal to smplos-update-apps that sudo credentials are already primed
-    # (we're root via pkexec) so it doesn't try `sudo -v` against a pkexec
-    # environment where cached credentials may not carry over.
-    SMPLOS_SUDO_READY=1 smplos-update-apps 2>&1 \
-        || { echo "  WARNING: smplos-update-apps failed (exit $?)"; UPDATE_FAILED=1; }
+if command -v smplos-update-apps &>/dev/null; then
+    echo "── smplOS Apps ──"
+    if [[ "$NETWORK_OK" -eq 0 ]]; then
+        echo "    Skipped: no internet connection"
+    else
+        smplos-update-apps 2>&1 || echo "    WARNING: smplOS app update failed"
+    fi
+    echo
 fi
-echo
 
 # ── Step 5: AUR packages (paru) — auto-heal if libalpm was bumped ────────────
 paru_ok() { paru --version &>/dev/null 2>&1; }
@@ -568,46 +371,14 @@ critical_bundle_prompt_and_apply
 # ── Final Hyprland reload ─────────────────────────────────────────────────────
 # Reload config after all compilation is done so any state lost during heavy
 # CPU load (e.g. paru building webkit2gtk) is cleanly restored.
-# pkexec strips HYPRLAND_INSTANCE_SIGNATURE, so we probe the invoker's
-# environment (via SMPLOS_INVOKER_UID) to find the running instance instead of
-# relying on our own env — otherwise this step silently skips every time.
-#
-# NOTE: src/shared/lib/smplos-session-env.sh generalises exactly this probe
-# (and adds WAYLAND_DISPLAY / DISPLAY / D-Bus). This block is deliberately kept
-# inline: smplos-update is the elevation entry point for the whole update, and
-# giving it a hard dependency on a file that a not-yet-updated machine may not
-# have on disk would be a worse failure mode than the duplication.
-echo "── Reloading Hyprland ──"
-if ! command -v hyprctl &>/dev/null; then
-    echo "  Skipped: hyprctl not installed"
-else
-    # Try current env first; fall back to invoker's Hyprland signature.
-    _his="${HYPRLAND_INSTANCE_SIGNATURE:-}"
-    if [[ -z "$_his" && -n "${SMPLOS_INVOKER_UID:-}" ]]; then
-        _runtime="/run/user/$SMPLOS_INVOKER_UID"
-        if [[ -d "$_runtime/hypr" ]]; then
-            _his=$(ls -t "$_runtime/hypr" 2>/dev/null | head -1)
-        fi
-    fi
-    if [[ -z "$_his" ]]; then
-        echo "  Skipped: no running Hyprland instance"
-    else
-        HYPRLAND_INSTANCE_SIGNATURE="$_his" \
-        XDG_RUNTIME_DIR="/run/user/${SMPLOS_INVOKER_UID:-$UID}" \
-        hyprctl reload 2>/dev/null \
-            && echo "  Config reloaded" \
-            || echo "  Reload failed (safe to ignore)"
-    fi
-    unset _his _runtime
+if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl &>/dev/null; then
+    echo "── Reloading Hyprland ──"
+    hyprctl reload 2>/dev/null && echo "  Config reloaded" || echo "  Reload failed (safe to ignore)"
+    echo
 fi
-echo
 
 echo "══════════════════════════════════════"
-if [[ "$UPDATE_FAILED" -eq 0 ]]; then
-    echo "  Update complete!"
-else
-    echo "  Update incomplete: see errors above, resolve them, then retry Update OS."
-fi
+echo "  Update complete!"
 echo "  Log: $LOG_FILE"
 echo "══════════════════════════════════════"
 echo
@@ -616,20 +387,12 @@ echo
 echo "Closing in 3 seconds... (Ctrl+C to cancel)"
 sleep 3
 
-# After the terminal closes, fire a reboot notification if needed: detached so
-# closing the window cannot kill it, and as the user, whose session bus shows
-# notifications (root under pkexec has none).
-if [[ -f "$REBOOT_MARKER" ]] && command -v smplos-reboot-notify &>/dev/null; then
-    if [[ $EUID -eq 0 && -n "${SMPLOS_INVOKER_USER:-}" ]]; then
-        setsid -f runuser -u "$SMPLOS_INVOKER_USER" -- env \
-            XDG_RUNTIME_DIR="/run/user/$SMPLOS_INVOKER_UID" \
-            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$SMPLOS_INVOKER_UID/bus" \
-            sh -c 'sleep 1; exec smplos-reboot-notify' >/dev/null 2>&1
-    else
-        setsid -f sh -c 'sleep 1; exec smplos-reboot-notify' >/dev/null 2>&1
-    fi
+# After the terminal closes, fire a reboot notification if needed.
+# Running in background so the terminal window can close first.
+if [[ -f "$STATE_DIR/reboot-pending" ]] && command -v smplos-reboot-notify &>/dev/null; then
+    ( sleep 1; smplos-reboot-notify ) &
+    disown
 fi
-[[ "$UPDATE_FAILED" -eq 0 ]]
 } 2>&1 | tee -a "$LOG_FILE"
 EOF
 chmod +x "$UPDATE_SCRIPT"
