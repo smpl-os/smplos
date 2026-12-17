@@ -78,3 +78,6 @@ tools/smplos-scrolling-debug-*.log
 
 # ── Python bytecode (the keybind checker and the tests) ─────
 __pycache__/
+
+# Nemo undo-delete bookkeeping, recreated per volume
+.nemo-recovery-*/
