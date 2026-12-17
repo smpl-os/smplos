@@ -659,6 +659,14 @@ class Audit:
         self.report["aur_policy"] = policy
         return policy
 
+    @staticmethod
+    def dependency_key(value):
+        # Soname provides carry an ABI suffix (-32/-64); keep it so lib32 packages
+        # do not appear to satisfy 64-bit consumers.
+        if ".so=" in value:
+            return value
+        return re.split(r"[<>=]", value, maxsplit=1)[0]
+
     def deferred_aur_pins(self, records, policy):
         """Pin AUR providers and their installed consumers as one ABI unit."""
         if not policy:
@@ -670,7 +678,7 @@ class Audit:
         while pending:
             provider = pending.pop()
             offered = {
-                re.split(r"[<>=]", value, maxsplit=1)[0]
+                self.dependency_key(value)
                 for value in (provider, *records[provider].get("Provides", []))
                 if value != "None"
             }
@@ -678,7 +686,7 @@ class Audit:
                 if name in affected:
                     continue
                 if any(
-                    re.split(r"[<>=]", dependency, maxsplit=1)[0] in offered
+                    self.dependency_key(dependency) in offered
                     for dependency in record["Depends On"] if dependency != "None"
                 ):
                     affected.add(name)
