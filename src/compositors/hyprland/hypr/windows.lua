@@ -232,7 +232,15 @@ local smpl_bar_popups =
     "^smpl-bar:(quick-settings|usb|workspace-overview|window-switcher|keypad-cheatsheet|tray-menu|identify(:.*)?)$"
 hl.window_rule({
     match = { class = "^(smpl-bar)$" },
-    float = true, pin = true, no_shadow = true, border_size = 0,
+    float = true, pin = true, no_shadow = true,
+})
+-- Quick settings, USB and tray menus keep their frame like notif-center
+hl.window_rule({
+    match = {
+        class = "^(smpl-bar)$",
+        title = "^smpl-bar:(workspace-overview|window-switcher|keypad-cheatsheet|identify(:.*)?)$",
+    },
+    border_size = 0,
 })
 hl.window_rule({
     match = {
