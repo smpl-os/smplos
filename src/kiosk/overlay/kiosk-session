@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs inside sway: restart Brave forever, suspend/update when idle.
+set -u
+rm -f "$XDG_RUNTIME_DIR/kiosk-active"
+swayidle -w \
+    timeout 600 /usr/local/bin/kiosk-idle \
+    resume /usr/local/bin/kiosk-wake &
+while true; do
+    /usr/local/bin/kiosk-brave
+    sleep 1
+done

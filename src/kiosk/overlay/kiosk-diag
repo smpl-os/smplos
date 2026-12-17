@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Collect kiosk debug info into one tarball (copied to the first USB stick if present).
+# Usage: kiosk-diag    (Alt+F2, then: st-wl -e kiosk-diag, or run in the terminal)
+set -u
+out=$(mktemp -d)/kiosk-diag-$(date +%Y%m%d-%H%M%S)
+mkdir -p "$out"
+run() { local n=$1; shift; { echo "\$ $*"; "$@" 2>&1; } > "$out/$n.txt"; }
+sh_() { local n=$1; shift; { echo "\$ $*"; bash -c "$*" 2>&1; } > "$out/$n.txt"; }
+
+run uname uname -a
+sh_ cmdline 'cat /proc/cmdline'
+sh_ os 'cat /etc/os-release; cat /etc/hostname; cat /var/lib/kiosk/last-update 2>/dev/null; echo; date'
+sh_ sleep-state 'for f in /sys/power/mem_sleep /sys/power/state /sys/power/pm_wakeup_irq; do echo "$f: $(cat $f 2>&1)"; done; echo; cat /sys/kernel/debug/suspend_stats 2>&1 | head -30; echo; grep -H . /sys/power/suspend_stats/* 2>/dev/null'
+sh_ wakeup 'for d in /sys/bus/*/devices/*/power/wakeup; do echo "$d: $(cat $d)"; done 2>/dev/null | grep enabled; echo; cat /proc/acpi/wakeup 2>&1'
+sh_ battery 'for p in /sys/class/power_supply/*; do echo "== $p"; grep -H . $p/{type,status,capacity,online} 2>/dev/null; done'
+sh_ journal-suspend 'journalctl -b 0 -o short-iso --no-pager 2>&1 | grep -iE "PM:|suspend|resume|sleep|wake|s2idle|acpi|ec:|thaw|freez" | tail -300'
+sh_ journal-prev-suspend 'journalctl -b -1 -o short-iso --no-pager 2>&1 | grep -iE "PM:|suspend|resume|sleep|wake|s2idle|acpi|thaw|freez" | tail -300'
+sh_ journal-boot 'journalctl -b 0 -o short-iso --no-pager 2>&1 | tail -1500'
+sh_ journal-prev-boot 'journalctl -b -1 -o short-iso --no-pager 2>&1 | tail -1500'
+sh_ journal-errors 'journalctl -b 0 -p warning --no-pager 2>&1 | tail -400'
+sh_ journal-kernel 'journalctl -k -b 0 --no-pager 2>&1 | tail -800'
+sh_ journal-update 'journalctl -t kiosk-update -t kiosk-idle --no-pager 2>&1 | tail -200'
+sh_ journal-oom 'journalctl -b 0 -b -1 --no-pager 2>&1 | grep -iE "oom|out of memory|killed process|systemd-oomd" | tail -100'
+sh_ boots 'journalctl --list-boots --no-pager 2>&1'
+run boot-time systemd-analyze
+run boot-blame systemd-analyze blame --no-pager
+run boot-chain systemd-analyze critical-chain --no-pager
+run failed systemctl --failed --no-pager
+sh_ services 'systemctl status kiosk.service mullvad-daemon.service systemd-oomd.service NetworkManager.service --no-pager 2>&1 | head -120'
+run free free -m
+sh_ memory 'cat /proc/meminfo | head -25; echo; swapon --show; echo; zramctl 2>&1; echo; sysctl vm.swappiness vm.page-cluster'
+sh_ top-mem 'ps -eo pid,rss,pmem,comm --sort=-rss | head -25'
+sh_ brave-procs 'echo "brave processes: $(pgrep -c brave)"; ps -eo rss,args --sort=-rss | grep -i "[b]rave" | head -5 | cut -c1-200'
+sh_ brave-session 'for d in ~/.config/BraveSoftware/Brave-Browser/Default/Sessions ~/.config/BraveSoftware/Brave-Browser/Default/"Current Session" ~/.config/BraveSoftware/Brave-Browser/Default/"Current Tabs"; do ls -la "$d" 2>&1; done; cat /etc/brave/policies/managed/kiosk.json'
+sh_ disk 'df -h; echo; lsblk -f; echo; findmnt /media/* 2>&1'
+sh_ hw 'lscpu | head -20; echo; lspci -nnk 2>&1; echo; lsusb 2>&1; echo; sensors 2>&1 | head -40'
+sh_ gpu 'ls /dev/dri; vainfo 2>&1 | head -20'
+sh_ modules 'lsmod | head -80'
+sh_ net 'nmcli -t general; nmcli device; ip -br a; mullvad status 2>&1'
+sh_ audio 'wpctl status 2>&1 | head -40'
+sh_ packages 'pacman -Q linux-lts sway brave-bin nemo-smpl mullvad-vpn-bin keepassxc mesa pipewire 2>&1; echo; pacman -Qe | wc -l; tail -40 /var/log/pacman.log'
+sh_ sway 'sway --version; swaymsg -t get_outputs -p 2>&1 | head -30; swaymsg -t get_tree 2>&1 | grep -E "\"app_id\"|\"name\"" | head -30'
+sh_ session 'loginctl list-sessions --no-pager; echo; env | grep -E "WAYLAND|XDG|SWAY" | sort'
+
+tgz="$HOME/$(basename "$out").tar.gz"
+tar -C "$(dirname "$out")" -czf "$tgz" "$(basename "$out")"
+rm -rf "$(dirname "$out")"
+for d in /media/*/; do
+    [[ -d $d && -w $d ]] && { cp "$tgz" "$d" && echo "Copied to $d"; break; }
+done
+echo "Diagnostics: $tgz ($(du -h "$tgz" | cut -f1))"

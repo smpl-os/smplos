@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Live regression check for Alt+Shift layout toggle and Alt+Shift+Tab.
+
+Injects real key events through /dev/uinput into the running Hyprland session
+(needs write access to /dev/uinput; run on a machine with 2 layouts, e.g. us,ru).
+Exits non-zero on any failure. Not run in CI (no display there).
+"""
+import fcntl, json, os, struct, subprocess, sys, time
+
+KEYS = {"alt": 56, "shift": 42, "tab": 15}
+fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+fcntl.ioctl(fd, 0x40045564, 1)
+for k in range(1, 120):
+    fcntl.ioctl(fd, 0x40045565, k)
+os.write(fd, struct.pack("80sHHHHi", b"smpl-test-kbd", 3, 0x1234, 0x5678, 1, 0) + b"\0" * 1024)
+fcntl.ioctl(fd, 0x5501)
+time.sleep(1.5)
+
+
+def send(steps):
+    for s in steps.split():
+        n, a = s.split(":")
+        if n == "s":
+            time.sleep(float(a))
+            continue
+        for t, c, v in ((1, KEYS[a], 1 if n == "d" else 0), (0, 0, 0)):
+            os.write(fd, struct.pack("llHHi", 0, 0, t, c, v))
+    time.sleep(0.5)
+
+
+def layouts():
+    out = subprocess.check_output(["hyprctl", "devices", "-j"])
+    return {k["active_keymap"] for k in json.loads(out)["keyboards"]}
+
+
+CASES = [
+    ("quick tap, Shift released first", "d:alt d:shift u:shift u:alt", True),
+    ("quick tap, Alt released first", "d:alt d:shift u:alt u:shift", True),
+    ("Alt+Shift+Tab does not toggle", "d:alt d:shift d:tab u:tab u:shift u:alt", False),
+    ("plain Alt does not toggle", "d:alt s:0.2 u:alt", False),
+    ("plain Shift does not toggle", "d:shift u:shift", False),
+]
+fail = 0
+try:
+    for name, steps, expect in CASES:
+        subprocess.run(["hyprctl", "switchxkblayout", "all", "0"], check=True, stdout=subprocess.DEVNULL)
+        before = layouts()
+        send(steps)
+        changed = layouts() != before
+        ok = changed == expect
+        fail += not ok
+        print(("PASS " if ok else "FAIL ") + name)
+finally:
+    fcntl.ioctl(fd, 0x5502)
+sys.exit(1 if fail else 0)

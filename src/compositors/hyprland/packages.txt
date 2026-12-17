@@ -1,0 +1,37 @@
+# smplOS Hyprland-specific Packages (Wayland only)
+# Shared packages are in src/shared/packages.txt
+
+# ── Hyprland Core ────────────────────────────────────────────
+hyprland
+hypridle
+hyprlock
+
+# ── Wayland Essentials ───────────────────────────────────────
+wayland
+xorg-xwayland
+qt5-wayland
+qt6-wayland
+xdg-desktop-portal-hyprland
+
+# ── Wayland Screenshot / Clipboard ───────────────────────────
+grim
+slurp
+wl-clipboard
+hyprpicker
+# satty-bin is the AUR screenshot annotation tool — listed in packages-aur.txt
+
+# ── Wayland Input Simulation ─────────────────────────────────
+wtype
+
+# ── Wayland Display Utilities ────────────────────────────────
+wlr-randr
+
+# ── Wayland Wallpaper ────────────────────────────────────────
+swaybg
+
+# ── Wayland Launcher ──────────────────────────────────────────
+rofi-wayland
+
+# ── Wayland Image Viewer ─────────────────────────────────────
+imv
+

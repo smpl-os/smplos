@@ -1,0 +1,55 @@
+# -- Backgrounds --
+background = "#faf4ed"
+bg_light = "#f2e9e1"
+bg_lighter = "#e4dcd4"
+surface = "#f2e9e1"
+
+# -- Foregrounds --
+foreground = "#575279"
+fg_dim = "#575279"
+fg_alt = "#575279"
+muted = "#9893a5"
+
+# -- Interactive --
+accent = "#56949f"
+accent_alt = "#907aa9"
+cursor = "#cecacd"
+selection_foreground = "#575279"
+selection_background = "#dfdad9"
+
+# -- Status --
+danger = "#b4637a"
+success = "#286983"
+warning = "#ea9d34"
+info = "#d7827e"
+
+# -- Bright Variants (terminal palette + btop gradients) --
+danger_bright = "#b4637a"
+success_bright = "#286983"
+warning_bright = "#ea9d34"
+accent_bright = "#56949f"
+accent_alt_bright = "#907aa9"
+info_bright = "#d7827e"
+
+# -- Decoration --
+rounding = "3"
+blur_size = "14"
+blur_passes = "3"
+opacity_active = "0.85"
+opacity_inactive = "0.85"
+term_opacity_active = "0.85"
+term_opacity_inactive = "0.70"
+popup_opacity = "0.85"
+app_background_opacity = "0.85"
+messenger_opacity = "0.85"
+browser_opacity = "0.85"
+
+# -- Layout --
+gaps_in = "2"
+gaps_out = "4"
+border_size = "2"
+
+# -- App Theme Selectors --
+app_theme_nvim = "rose-pine"
+app_theme_vscode = "rose-pine"
+app_theme_logseq = "rose-pine"

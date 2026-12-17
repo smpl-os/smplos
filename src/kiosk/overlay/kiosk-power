@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# kiosk-power [toggle]: idle action is "poweroff" (default) or "suspend".
+f="${XDG_CONFIG_HOME:-$HOME/.config}/kiosk-idle-action"
+cur=$(cat "$f" 2>/dev/null || echo poweroff)
+if [[ ${1:-} == toggle ]]; then
+    [[ $cur == poweroff ]] && cur=suspend || cur=poweroff
+    mkdir -p "$(dirname "$f")"; echo "$cur" > "$f"
+    swaynag -t warning -m "Idle action is now: $cur" -s OK >/dev/null 2>&1 &
+    sleep 3; kill $! 2>/dev/null
+fi
+echo "$cur"

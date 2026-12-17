@@ -1,0 +1,21 @@
+#!/bin/bash
+# smplOS login screen (greetd default_session): tuigreet plus idle power saving.
+# A text login left on screen burns in LCD/OLED panels, and hypridle cannot
+# run here (no Wayland session), so use the console's own blanking and a
+# one-shot suspend timer. Both belong to this process and die with it when
+# the user logs in. Disable with: touch /etc/smplos/no-greeter-idle
+BLANK_MIN=10
+SUSPEND_MIN=30
+
+if [[ ! -e /etc/smplos/no-greeter-idle ]]; then
+    setterm --blank "$BLANK_MIN" --powerdown "$BLANK_MIN" 2>/dev/null || true
+    setsid bash -c '
+        sleep '"$((SUSPEND_MIN * 60))"'
+        systemd-inhibit --list --no-legend 2>/dev/null | grep -q "sleep" && exit 0
+        systemctl suspend
+    ' &
+    timer=$!
+    trap 'kill -- -"$timer" 2>/dev/null' EXIT
+fi
+
+tuigreet --remember-session --cmd smplos-start-session

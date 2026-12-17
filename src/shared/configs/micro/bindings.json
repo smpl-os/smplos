@@ -1,0 +1,17 @@
+{
+    "CtrlLeft":       "WordLeft",
+    "CtrlRight":      "WordRight",
+    "CtrlBackspace":  "DeleteWordLeft",
+    "CtrlUnderscore": "DeleteWordLeft",
+    "CtrlW":          "DeleteWordLeft",
+    "CtrlDelete":     "DeleteWordRight",
+    "ShiftUp":        "SelectUp",
+    "ShiftDown":      "SelectDown",
+    "ShiftEnd":       "SelectToEndOfLine",
+    "ShiftHome":      "SelectToStartOfLine",
+    "CtrlShiftLeft":  "SelectWordLeft",
+    "CtrlShiftRight": "SelectWordRight",
+    "CtrlShiftZ":     "Redo",
+    "CtrlY":          "Redo",
+    "ShiftDelete":    "Cut|CutLine"
+}

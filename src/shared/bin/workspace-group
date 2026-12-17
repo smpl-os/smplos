@@ -1,0 +1,156 @@
+#!/bin/bash
+# workspace-group — bring a workspace onto the focused monitor.
+#
+# Single-workspace feel on multi-monitor: clicking bar button N (or
+# scrolling) always lands you ON workspace N on the screen you're using:
+#   - N already on this monitor   -> nothing to do
+#   - N visible on another monitor-> swap the two monitors' workspaces
+#     (pulls N here, pushes this monitor's workspace over there)
+#   - N hidden (on no monitor)    -> plain focus brings it here
+# The name is kept for binding compatibility and the
+# Super+scroll binds that call it.
+#
+# Usage:
+#   workspace-group N      absolute workspace (1..ws_count)
+#   workspace-group +N     relative forward  (wraps within 1..ws_count)
+#   workspace-group -N     relative backward (wraps within 1..ws_count)
+
+set -euo pipefail
+
+if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -z "${NIRI_SOCKET:-}" \
+      && -f "$HOME/.config/smplos/workspace-policy.enabled" ]]; then
+    exec workspace-ctl select "${1:-1}"
+fi
+
+# ---------------------------------------------------------------------------
+# Read workspace limit from bar.conf (default 10 = no limit)
+# ---------------------------------------------------------------------------
+max_group=10
+bar_conf="$HOME/.config/smplos/bar.conf"
+if [[ -f "$bar_conf" ]]; then
+    # `|| true` so a missing ws_count= line (grep exit 1) doesn't trip
+    # set -euo pipefail and silently abort the whole script.
+    _ws=$(grep -m1 '^ws_count=' "$bar_conf" 2>/dev/null | cut -d= -f2 || true)
+    [[ -n "$_ws" && "$_ws" =~ ^[0-9]+$ ]] && max_group=$_ws
+fi
+[[ $max_group -lt 1 ]] && max_group=1
+[[ $max_group -gt 10 ]] && max_group=10
+
+# ---------------------------------------------------------------------------
+# niri short-circuit (Hyprland code below is unchanged).
+#
+# niri is dynamic — it keeps N+1 workspaces per output (occupied + trailing
+# empty). We map "bar dot N" → the Nth non-scratchpad workspace by sorted
+# idx. This keeps the bar, the overview order, and Super+N in agreement
+# regardless of where the scratchpad sits (named workspaces drift on
+# config reload).
+#
+# Multi-monitor "switch all outputs together" parity with Hyprland would
+# need per-output focus-workspace invocations — TODO; for now we focus
+# the group on whichever output currently has focus.
+# ---------------------------------------------------------------------------
+if [[ -n "${NIRI_SOCKET:-}" ]] && command -v niri >/dev/null 2>&1; then
+    arg="${1:-1}"
+    ws_json=$(niri msg --json workspaces 2>/dev/null) || ws_json='[]'
+    mapfile -t real_idx < <(echo "$ws_json" \
+        | jq -r '[.[] | select(.name != "scratchpad")] | sort_by(.idx) | .[].idx')
+    count=${#real_idx[@]}
+    [[ $count -eq 0 ]] && exit 0
+    # Under niri the slot count is dynamic — wrap/clamp against the live
+    # workspace count, NOT the static bar.conf ws_count.
+    niri_max=$count
+    # current group = 1-based position of focused workspace in the
+    # non-scratchpad list; default to 1 if focused on scratchpad.
+    current_group=$(echo "$ws_json" \
+        | jq -r '[.[] | select(.name != "scratchpad")] | sort_by(.idx)
+                 | (to_entries[] | select(.value.is_focused) | .key + 1) // 1')
+    case "$arg" in
+        +*) target=$(( current_group + ${arg:1} ))
+            # Relative motion wraps (Super+Tab cycling feels right).
+            while [[ $target -lt 1 ]];         do target=$(( target + niri_max )); done
+            while [[ $target -gt $niri_max ]]; do target=$(( target - niri_max )); done
+            ;;
+        -*) target=$(( current_group - ${arg:1} ))
+            while [[ $target -lt 1 ]];         do target=$(( target + niri_max )); done
+            while [[ $target -gt $niri_max ]]; do target=$(( target - niri_max )); done
+            ;;
+        *)  # Absolute target. Allow any positive number — if it exceeds
+            # the live count we fall through to the trailing-empty
+            # workspace (niri then appends a new empty after).
+            target="$arg"
+            [[ ! "$target" =~ ^[0-9]+$ || $target -lt 1 ]] && exit 0
+            ;;
+    esac
+    # Translate bar-dot position → niri workspace idx. If target exceeds
+    # the current workspace count, focus the last one (which is the
+    # trailing empty — niri will append a new empty after).
+    if [[ $target -le $count ]]; then
+        idx=${real_idx[$((target - 1))]}
+    else
+        idx=${real_idx[$((count - 1))]}
+    fi
+    # No-op when already focused on the target idx — niri's
+    # focus-workspace has built-in "back-and-forth" semantics that flip
+    # to the previously focused workspace when the target == current,
+    # which would otherwise turn Super+1 into a toggle.
+    focused_idx=$(echo "$ws_json" | jq -r 'first(.[] | select(.is_focused)) | .idx')
+    [[ "$idx" == "$focused_idx" ]] && exit 0
+    niri msg action focus-workspace "$idx" >/dev/null 2>&1 || true
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Hyprland 0.55 runs in Lua-config mode, where the legacy CLI forms
+# `hyprctl dispatch workspace N` and `hyprctl keyword workspace ...` are
+# reinterpreted by the Lua parser and silently no-op. Use the native Lua
+# dispatchers instead.
+# ---------------------------------------------------------------------------
+# hypr_bring $1 = workspace id
+# Bring workspace $1 onto the CURRENTLY FOCUSED monitor and focus it.
+hypr_bring() {
+    local target="$1" cur_mon cur_ws other_mon
+    cur_mon=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.monitor')
+    cur_ws=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.id')
+    if [[ "$cur_ws" == "$target" ]]; then
+        return 0                       # already showing it on this screen
+    fi
+    # Is the target currently visible on a DIFFERENT monitor?
+    other_mon=$(hyprctl monitors -j 2>/dev/null \
+        | jq -r --argjson t "$target" --arg cur "$cur_mon" \
+          'first(.[] | select(.activeWorkspace.id == $t and .name != $cur) | .name) // empty')
+    if [[ -n "$other_mon" ]]; then
+        # Swap the two monitors' workspaces: target comes here, ours goes there.
+        hyprctl dispatch \
+            "hl.dsp.workspace.swap_monitors({monitor1='$cur_mon', monitor2='$other_mon'})" \
+            >/dev/null 2>&1
+    else
+        # Hidden on no monitor — plain focus pulls it onto this monitor.
+        hyprctl dispatch "hl.dsp.focus({workspace=$target})" >/dev/null 2>&1
+    fi
+}
+
+arg="${1:-1}"
+
+# ---------------------------------------------------------------------------
+# Bring the target workspace onto the focused monitor (see hypr_bring).
+# Relative +N/-N (used by the Super+scroll binds) wraps within 1..max_group
+# and is resolved to an absolute workspace before being brought over.
+# ---------------------------------------------------------------------------
+case "$arg" in
+    +*)
+        new_ws=$(( $(hyprctl activeworkspace -j 2>/dev/null | jq '.id') + ${arg:1} ))
+        new_group=$(( (new_ws - 1) % 10 + 1 ))
+        [[ $new_group -gt $max_group ]] && new_ws=1
+        [[ $new_group -lt 1 ]] && new_ws=$max_group
+        hypr_bring "$new_ws" ;;
+    -*)
+        new_ws=$(( $(hyprctl activeworkspace -j 2>/dev/null | jq '.id') - ${arg:1} ))
+        new_group=$(( (new_ws - 1) % 10 + 1 ))
+        [[ $new_group -lt 1 || $new_ws -lt 1 ]] && new_ws=$max_group
+        [[ $new_group -gt $max_group ]] && new_ws=$max_group
+        hypr_bring "$new_ws" ;;
+    *)
+        [[ "$arg" -gt $max_group ]] && exit 0
+        hypr_bring "$arg" ;;
+esac
+exit 0

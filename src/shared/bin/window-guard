@@ -1,0 +1,210 @@
+#!/bin/bash
+# smplOS: Window guard — keep every window on-screen, system-wide.
+#
+# Hyprland has no built-in setting to prevent windows from appearing
+# off-screen.  This daemon fills that gap for all floating windows:
+#
+#   1. Event-driven — reacts instantly to openwindow, movewindow,
+#      changefloatingmode, and monitor hot-plug events.
+#
+#   2. Deferred recheck — for apps (Electron, XWayland) that restore
+#      their saved position a few hundred ms *after* the initial map,
+#      a second check fires 1.5 s later.
+#
+#   3. Periodic sweep — every 5 s, all floating windows are scanned.
+#      This catches anything the events miss (e.g. apps that move
+#      themselves, resolution changes from randr, etc.).
+#
+# Tiled windows are managed by the compositor and cannot go off-screen,
+# so only floating windows are checked.
+#
+# Usage:  window-guard   (runs as a daemon, launched from autostart)
+
+set -euo pipefail
+
+# ── Check setting ────────────────────────────────────────────────────────────
+# The Settings app writes window_guard=true/false to display.conf.
+# Default is enabled (true) when the file or key doesn't exist.
+DISPLAY_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/smplos/display.conf"
+if [[ -f "$DISPLAY_CONF" ]]; then
+  val=$(grep -oP '^window_guard\s*=\s*\K.*' "$DISPLAY_CONF" 2>/dev/null || echo "true")
+  val=$(echo "$val" | tr -d '[:space:]')
+  if [[ "$val" == "false" || "$val" == "0" ]]; then
+    exit 0  # disabled by user
+  fi
+fi
+
+# ── Tunables ─────────────────────────────────────────────────────────────────
+SETTLE_MS=200          # ms before first check after an event
+RECHECK_MS=1500        # ms for deferred second check (catch apps restoring pos)
+SWEEP_INTERVAL=5       # seconds between full periodic sweeps
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+snap_window() {
+  local addr="$1"
+
+  # Single jq call: extract everything we need in one shot
+  local info
+  info=$(hyprctl -j clients 2>/dev/null \
+    | jq -e --arg a "$addr" '
+        .[] | select(.address == $a)
+            | { floating, ws: .workspace.id, fs: .fullscreen,
+                x: .at[0], y: .at[1], w: .size[0], h: .size[1],
+                mon: .monitor }' 2>/dev/null) || return 0
+
+  # Only floating, non-fullscreen, visible (ws >= 0) windows
+  local floating ws fs
+  floating=$(echo "$info" | jq -r '.floating')
+  ws=$(echo "$info" | jq -r '.ws')
+  fs=$(echo "$info" | jq -r '.fs')
+  [[ "$floating" == "true" ]] || return 0
+  (( ws >= 0 )) || return 0
+  [[ "$fs" == "0" ]] || return 0
+
+  local win_x win_y win_w win_h mon_id
+  win_x=$(echo "$info" | jq -r '.x')
+  win_y=$(echo "$info" | jq -r '.y')
+  win_w=$(echo "$info" | jq -r '.w')
+  win_h=$(echo "$info" | jq -r '.h')
+  mon_id=$(echo "$info" | jq -r '.mon')
+
+  # Get the monitor's logical geometry. hyprctl reports the unrotated mode, so
+  # odd transforms (90°/270°, plain or mirrored) swap the axes. Hyprland's scale
+  # is k/120 with a mode that divides cleanly, but hyprctl prints it with two
+  # decimals, which can be one step off; pick the neighbouring clean k.
+  local mon_info
+  mon_info=$(hyprctl -j monitors 2>/dev/null \
+    | jq -e --argjson mid "$mon_id" '
+        .[] | select(.id == $mid)
+            | (if (.transform % 2) == 1 then [.height, .width] else [.width, .height] end) as [$w, $h]
+            | (.scale * 120 | round) as $r
+            | ([$r, $r - 1, $r + 1]
+               | map(select(. > 0 and ($w * 120) % . == 0 and ($h * 120) % . == 0))
+               | first // $r) as $k
+            | { x, y, w: ($w * 120 / $k | round), h: ($h * 120 / $k | round) }' 2>/dev/null) || return 0
+
+  local mon_x mon_y eff_w eff_h
+  mon_x=$(echo "$mon_info" | jq -r '.x')
+  mon_y=$(echo "$mon_info" | jq -r '.y')
+  eff_w=$(echo "$mon_info" | jq -r '.w')
+  eff_h=$(echo "$mon_info" | jq -r '.h')
+
+  local mon_right=$(( mon_x + eff_w ))
+  local mon_bottom=$(( mon_y + eff_h ))
+
+  local new_x=$win_x new_y=$win_y needs_move=false
+
+  # Right edge
+  if (( win_x + win_w > mon_right )); then
+    new_x=$(( mon_right - win_w ))
+    needs_move=true
+  fi
+  # Bottom edge
+  if (( win_y + win_h > mon_bottom )); then
+    new_y=$(( mon_bottom - win_h ))
+    needs_move=true
+  fi
+  # Left edge (after right clamp, in case window is wider than monitor)
+  if (( new_x < mon_x )); then
+    new_x=$mon_x
+    needs_move=true
+  fi
+  # Top edge
+  if (( new_y < mon_y )); then
+    new_y=$mon_y
+    needs_move=true
+  fi
+
+  if [[ "$needs_move" == "true" ]]; then
+    # hyprctl exits non-zero when the move fails (e.g. the window just closed);
+    # under set -e that would end the whole daemon, so it is not fatal here.
+    hyprctl dispatch "hl.dsp.window.move({window='address:$addr', x=$new_x, y=$new_y})" \
+      >/dev/null 2>&1 || true
+  fi
+}
+
+snap_all_floating() {
+  local addrs
+  addrs=$(hyprctl -j clients 2>/dev/null \
+    | jq -r '.[] | select(.floating and .workspace.id >= 0) | .address' 2>/dev/null) || return 0
+  local addr
+  for addr in $addrs; do
+    snap_window "$addr"
+  done
+}
+
+# Sourcing (tests) defines the helpers above without starting the daemon.
+[[ "${BASH_SOURCE[0]}" != "$0" ]] && return 0
+
+# ── Periodic sweep (background) ─────────────────────────────────────────────
+periodic_sweep() {
+  while true; do
+    sleep "$SWEEP_INTERVAL"
+    snap_all_floating
+  done
+}
+periodic_sweep &
+SWEEP_PID=$!
+trap 'kill $SWEEP_PID 2>/dev/null; wait' EXIT
+
+# ── Event loop ───────────────────────────────────────────────────────────────
+#
+#   openwindow>>ADDR,WORKSPACE,CLASS,TITLE   — new window appeared
+#   movewindow>>ADDR,WORKSPACE               — window moved between workspaces
+#   changefloatingmode>>ADDR,FLOATING        — window toggled float/tile
+#   monitoradded>>NAME                        — monitor plugged in
+#   monitorremoved>>NAME                      — monitor unplugged
+
+SETTLE_DELAY=$(awk "BEGIN { printf \"%.3f\", ${SETTLE_MS}/1000 }")
+RECHECK_DELAY=$(awk "BEGIN { printf \"%.3f\", ${RECHECK_MS}/1000 }")
+
+# Autostart can run before Hyprland accepts event-socket connections, and the
+# stream can end; reconnect while this Hyprland is alive instead of exiting for
+# the rest of the session. Hyprland never removes its instance directory, so
+# liveness comes from the PID on line 1 of hyprland.lock (removed on clean exit).
+HYPR_INSTANCE_DIR="${XDG_RUNTIME_DIR}/hypr/${HYPRLAND_INSTANCE_SIGNATURE}"
+EVENT_SOCKET="$HYPR_INSTANCE_DIR/.socket2.sock"
+hyprland_alive() {
+  local pid
+  pid=$(head -n1 "$HYPR_INSTANCE_DIR/hyprland.lock" 2>/dev/null) || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+}
+while hyprland_alive; do
+  socat -u "UNIX-CONNECT:$EVENT_SOCKET" - 2>/dev/null \
+  | while IFS= read -r line; do
+    event="${line%%>>*}"
+    payload="${line#*>>}"
+
+    case "$event" in
+      openwindow)
+        raw_addr="${payload%%,*}"
+        addr="0x${raw_addr}"
+
+        # Quick check after window settles
+        sleep "$SETTLE_DELAY"
+        snap_window "$addr"
+
+        # Deferred recheck — many apps (Electron, XWayland) restore their
+        # saved position a moment after the initial map.  A second pass
+        # catches those without being so aggressive that it fights the user.
+        ( sleep "$RECHECK_DELAY"; snap_window "$addr" ) &
+        ;;
+
+      movewindow|changefloatingmode)
+        raw_addr="${payload%%,*}"
+        addr="0x${raw_addr}"
+        sleep "$SETTLE_DELAY"
+        snap_window "$addr"
+        ;;
+
+      monitoradded|monitorremoved)
+        # Layout changed — give Hyprland a moment to finish reconfiguring,
+        # then snap every floating window.
+        sleep 2
+        snap_all_floating
+        ;;
+    esac
+  done || true
+  sleep "${RECONNECT_DELAY:-1}"
+done

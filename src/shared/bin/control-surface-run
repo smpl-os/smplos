@@ -1,0 +1,32 @@
+#!/bin/bash
+set -u
+
+daemon="${SMPLOS_CONTROL_SURFACED:-/usr/bin/control-surfaced}"
+BAR_CTL="${BAR_CTL:-bar-ctl}"
+
+daemon_pid=
+follower_pid=
+cleanup() {
+    [[ -z "$follower_pid" ]] || kill "$follower_pid" 2>/dev/null || true
+    [[ -z "$daemon_pid" ]] || kill "$daemon_pid" 2>/dev/null || true
+}
+trap 'cleanup; exit 143' TERM INT HUP
+trap cleanup EXIT
+
+"$daemon" run --quiet &
+daemon_pid=$!
+
+(
+    while kill -0 "$daemon_pid" 2>/dev/null; do
+        "$daemon" cheatsheet --json --follow 2>/dev/null |
+            while IFS= read -r sheet; do
+                [[ -n "$sheet" ]] || continue
+                printf '%s\n' "$sheet" |
+                    "$BAR_CTL" keypad-sheet -
+            done
+        sleep 0.2
+    done
+) &
+follower_pid=$!
+
+wait "$daemon_pid"

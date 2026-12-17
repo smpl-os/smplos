@@ -1,0 +1,90 @@
+#!/bin/bash
+# smplOS Keybinding Help -- searchable keybinding reference via rofi
+# Parses bindings.conf with caching for instant display.
+
+CONF="$HOME/.config/smplos/bindings.conf"
+[[ -f "$CONF" ]] || CONF="$HOME/.config/hypr/bindings.conf"
+[[ -f "$CONF" ]] || { notify-send "Keybind Help" "No bindings.conf found"; exit 1; }
+
+# Messenger bindings (auto-generated, same bindd format)
+MESSENGER_CONF="$HOME/.config/hypr/messenger-bindings.conf"
+
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/smplos/keybinds.cache"
+if ! mkdir -p "${CACHE%/*}"; then
+  notify-send "Keybind Help" "Cannot create keybinding cache directory"
+  exit 1
+fi
+
+# Rebuild when bindings or this script's formatting/order changes.
+cache_stale=false
+[[ ! -f "$CACHE" ]] && cache_stale=true
+[[ "$cache_stale" == false && "$0" -nt "$CACHE" ]] && cache_stale=true
+[[ "$cache_stale" == false && "$CONF" -nt "$CACHE" ]] && cache_stale=true
+[[ "$cache_stale" == false && -f "$MESSENGER_CONF" && "$MESSENGER_CONF" -nt "$CACHE" ]] && cache_stale=true
+
+if [[ "$cache_stale" == true ]]; then
+  # Combine all binding sources for parsing
+  CONF_FILES="$CONF"
+  [[ -f "$MESSENGER_CONF" ]] && CONF_FILES="$CONF $MESSENGER_CONF"
+
+  awk -F, '
+  /^bind[a-z]*d[[:space:]]*=/ {
+    sub(/^bind[a-z]*d[[:space:]]*=[[:space:]]*/, "")
+
+    mods = $1; key = $2; desc = $3
+    gsub(/^[[:space:]]+|[[:space:]]+$/, "", mods)
+    gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+    gsub(/^[[:space:]]+|[[:space:]]+$/, "", desc)
+
+    gsub(/ /, "+", mods); gsub(/^\+|\+$/, "", mods)
+    combo = (mods != "" && key != "") ? mods "+" key : (mods != "" ? mods : key)
+
+    # Strip modifier keysyms used in modkeys-only binds (e.g. Shift_L, Alt_L)
+    gsub(/\+?(Shift_L|Alt_L|Super_L|Control_L|SHIFT_L|ALT_L|SUPER_L|CTRL_L)$/, "", combo)
+    gsub(/^\+/, "", combo)
+
+    # Friendly names
+    gsub(/SUPER/, "Super", combo); gsub(/SHIFT/, "Shift", combo)
+    gsub(/CTRL/, "Ctrl", combo); gsub(/ALT/, "Alt", combo)
+    gsub(/RETURN/, "Enter", combo); gsub(/SPACE/, "Space", combo)
+    gsub(/ESCAPE/, "Esc", combo); gsub(/PRINT/, "Print", combo)
+    gsub(/LEFT/, "Left", combo); gsub(/RIGHT/, "Right", combo)
+    gsub(/UP/, "Up", combo); gsub(/DOWN/, "Down", combo)
+    gsub(/BACKSPACE/, "Backspace", combo); gsub(/BackSpace/, "Backspace", combo)
+    gsub(/DELETE/, "Delete", combo); gsub(/COMMA/, ",", combo)
+    gsub(/TAB/, "Tab", combo)
+    gsub(/code:10/, "1", combo); gsub(/code:11/, "2", combo)
+    gsub(/code:12/, "3", combo); gsub(/code:13/, "4", combo)
+    gsub(/code:14/, "5", combo); gsub(/code:15/, "6", combo)
+    gsub(/code:16/, "7", combo); gsub(/code:17/, "8", combo)
+    gsub(/code:18/, "9", combo); gsub(/code:19/, "0", combo)
+    gsub(/code:20/, "-", combo); gsub(/code:21/, "=", combo)
+    gsub(/XF86AudioRaiseVolume/, "Vol Up", combo)
+    gsub(/XF86AudioLowerVolume/, "Vol Down", combo)
+    gsub(/XF86AudioMute/, "Mute", combo)
+    gsub(/XF86AudioMicMute/, "Mic Mute", combo)
+    gsub(/XF86MonBrightnessUp/, "Bright Up", combo)
+    gsub(/XF86MonBrightnessDown/, "Bright Down", combo)
+    gsub(/XF86AudioPlay/, "Play", combo); gsub(/XF86AudioPause/, "Pause", combo)
+    gsub(/XF86AudioNext/, "Next Track", combo); gsub(/XF86AudioPrev/, "Prev Track", combo)
+    gsub(/mouse_down/, "Scroll Down", combo); gsub(/mouse_up/, "Scroll Up", combo)
+    gsub(/mouse:272/, "LMB", combo); gsub(/mouse:273/, "RMB", combo)
+
+    # Shorter chords precede longer substring matches (Super+S vs Super+Shift).
+    printf "%d\t%-28s %s\n", length(combo), combo, desc
+  }
+  ' $CONF_FILES | LC_ALL=C sort -s -t $'\t' -k1,1n -k2,2f | cut -f2- > "$CACHE"
+fi
+
+[[ -s "$CACHE" ]] || { notify-send "Keybind Help" "No keybindings found"; exit 1; }
+
+# Show in rofi (read-only display, no action on selection)
+# -normal-window makes it an XDG toplevel so Hyprland applies popin animation
+# (layer surfaces all share namespace "rofi" = launcher's slide-left)
+ROFI_THEME="$HOME/.config/rofi/smplos-launcher.rasi"
+CENTER_STR='window { location: center; anchor: center; width: 560px; }'
+rofi_args=(-dmenu -i -p "Keys" -matching normal -tokenize -no-sort -normal-window -steal-focus)
+rofi_args+=(-mesg "Super+K  Keybindings  --  type words or shortcuts to filter")
+[[ -f "$ROFI_THEME" ]] && rofi_args+=(-theme "$ROFI_THEME" -theme-str "$CENTER_STR")
+
+rofi "${rofi_args[@]}" < "$CACHE" >/dev/null 2>&1
