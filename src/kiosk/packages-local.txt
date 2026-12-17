@@ -1,3 +1,0 @@
-# Built from src/shared/pkgbuilds, installed offline from the ISO repo
-mullvad-vpn-bin
-nemo-smpl

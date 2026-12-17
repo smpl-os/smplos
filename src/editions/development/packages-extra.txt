@@ -1,9 +1,0 @@
-# smplOS Development Edition -- extra official-repo packages
-lazygit
-
-# ── Virtualization ───────────────────────────────────────────
-qemu-full
-virt-manager
-libvirt
-dnsmasq
-edk2-ovmf

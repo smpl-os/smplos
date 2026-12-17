@@ -1,3 +1,0 @@
-# smplOS Productivity Edition -- extra AUR packages
-
-# Grafium is excluded from every edition until its AUR package is published.
