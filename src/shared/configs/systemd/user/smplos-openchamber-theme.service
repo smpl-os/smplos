@@ -1,6 +1,0 @@
-[Unit]
-Description=Sync smplOS theme into OpenChamber
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/theme-set-openchamber

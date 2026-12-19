@@ -1,4 +1,0 @@
-#!/bin/bash
-# Kept for stale callers, but never rebuild the retired helper.
-echo "ERROR: Paru repair is retired. Run Update OS to install prebuilt Yay." >&2
-exit 1

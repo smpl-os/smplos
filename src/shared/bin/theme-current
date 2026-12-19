@@ -1,9 +1,0 @@
-#!/bin/bash
-# smplOS Current Theme — prints the prettified current theme name
-
-THEME_NAME_PATH="$HOME/.config/smplos/current/theme.name"
-if [[ -f "$THEME_NAME_PATH" ]]; then
-  cat "$THEME_NAME_PATH" | sed -E 's/(^|-)([a-z])/\1\u\2/g; s/-/ /g; s/\bHud\b/HUD/g'
-else
-  echo "Unknown"
-fi

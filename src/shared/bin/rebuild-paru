@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# Legacy pacman hooks may still invoke this during first enrollment.
-echo "Paru rebuild retired; Update OS supplies prebuilt Yay after the base upgrade."

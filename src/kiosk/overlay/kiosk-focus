@@ -1,8 +1,0 @@
-#!/usr/bin/env bash
-# kiosk-focus APP_ID [COMMAND...]: focus the window with APP_ID, else launch COMMAND.
-app=$1; shift
-# Wayland windows carry an app_id, XWayland ones (Mullvad) a class.
-for crit in app_id class; do
-    if swaymsg "[$crit=\"$app\"] focus" 2>/dev/null | grep -q '"success": *true'; then exit 0; fi
-done
-exec "${@:-$app}"

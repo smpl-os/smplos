@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# Close the focused window; never close Brave (it restores tabs, but keep it running).
-swaymsg kill >/dev/null
