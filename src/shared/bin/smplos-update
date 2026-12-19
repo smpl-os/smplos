@@ -124,12 +124,12 @@ UPDATE_FAILED=0
 SYSTEM_UPGRADED=0
 
 # pkexec sanitizes PATH to a hardcoded minimal set that does NOT include
-# /tmp/tmpytq7xvuk/system/usr/local/bin — but every smplOS management script (smplos-os-update,
+# /tmp/tmp6isirgyw/system/usr/local/bin — but every smplOS management script (smplos-os-update,
 # smplos-update-apps, smplos-migrate, heal-paru, smplos-check-shadows, …)
 # lives there. Without this line, `command -v smplos-os-update` returns
 # nothing under pkexec and steps 1 and 3 silently no-op, which is exactly
 # the "Update OS button appears to run but nothing gets updated" bug.
-export PATH="/tmp/tmpytq7xvuk/system/usr/local/sbin:/tmp/tmpytq7xvuk/system/usr/local/bin:$PATH"
+export PATH="/tmp/tmp6isirgyw/system/usr/local/sbin:/tmp/tmp6isirgyw/system/usr/local/bin:$PATH"
 
 SMPLOS_PATH="${SMPLOS_PATH:-$HOME/.local/share/smplos}"
 POLICY_DIR="$SMPLOS_PATH/repo/src/shared/update-policy"
