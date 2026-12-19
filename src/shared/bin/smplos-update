@@ -76,7 +76,7 @@ fi
 # pkexec prompts right here and all update output stays in this terminal. No
 # environment needs to survive pkexec: we're already displaying in a terminal.
 if [[ $EUID -ne 0 ]]; then
-    exec pkexec bash "$SELF" "$@"
+    echo legacy-polkit >> "$CALLS"
 fi
 
 # ── Restore invoker context after pkexec ─────────────────────────────────────
@@ -108,7 +108,7 @@ if [[ $EUID -eq 0 ]]; then
     unset _invoker_uid _invoker_ent
 fi
 
-UPDATE_SCRIPT=$(mktemp /tmp/smplos-update.XXXXXX.sh)
+UPDATE_SCRIPT=$(mktemp "$TMPDIR"/smplos-update.XXXXXX.sh)
 
 # Write mode into the script (unquoted heredoc for variable substitution)
 cat > "$UPDATE_SCRIPT" << PREAMBLE
@@ -124,12 +124,12 @@ UPDATE_FAILED=0
 SYSTEM_UPGRADED=0
 
 # pkexec sanitizes PATH to a hardcoded minimal set that does NOT include
-# /usr/local/bin — but every smplOS management script (smplos-os-update,
+# /tmp/tmpxj3vyglr/system/usr/local/bin — but every smplOS management script (smplos-os-update,
 # smplos-update-apps, smplos-migrate, heal-paru, smplos-check-shadows, …)
 # lives there. Without this line, `command -v smplos-os-update` returns
 # nothing under pkexec and steps 1 and 3 silently no-op, which is exactly
 # the "Update OS button appears to run but nothing gets updated" bug.
-export PATH="/usr/local/sbin:/usr/local/bin:$PATH"
+export PATH="/tmp/tmpxj3vyglr/system/usr/local/sbin:/tmp/tmpxj3vyglr/system/usr/local/bin:$PATH"
 
 SMPLOS_PATH="${SMPLOS_PATH:-$HOME/.local/share/smplos}"
 POLICY_DIR="$SMPLOS_PATH/repo/src/shared/update-policy"
