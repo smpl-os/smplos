@@ -1,0 +1,56 @@
+# -- Backgrounds --
+background = "#2e3440"
+bg_light = "#3b4252"
+bg_lighter = "#4c566a"
+surface = "#3b4252"
+
+# -- Foregrounds --
+foreground = "#d8dee9"
+fg_dim = "#eceff4"
+fg_alt = "#e5e9f0"
+muted = "#4c566a"
+autosuggestion = "#7b88a1"
+
+# -- Interactive --
+accent = "#81a1c1"
+accent_alt = "#b48ead"
+cursor = "#d8dee9"
+selection_foreground = "#d8dee9"
+selection_background = "#4c566a"
+
+# -- Status --
+danger = "#bf616a"
+success = "#a3be8c"
+warning = "#ebcb8b"
+info = "#88c0d0"
+
+# -- Bright Variants (terminal palette + btop gradients) --
+danger_bright = "#bf616a"
+success_bright = "#a3be8c"
+warning_bright = "#ebcb8b"
+accent_bright = "#81a1c1"
+accent_alt_bright = "#b48ead"
+info_bright = "#8fbcbb"
+
+# -- Decoration --
+rounding = "3"
+blur_size = "14"
+blur_passes = "3"
+opacity_active = "0.85"
+opacity_inactive = "0.85"
+term_opacity_active = "0.85"
+term_opacity_inactive = "0.70"
+popup_opacity = "0.85"
+app_background_opacity = "0.85"
+messenger_opacity = "0.85"
+browser_opacity = "0.85"
+
+# -- Layout --
+gaps_in = "2"
+gaps_out = "4"
+border_size = "2"
+
+# -- App Theme Selectors --
+app_theme_nvim = "nord"
+app_theme_vscode = "nord"
+app_theme_logseq = "nord"

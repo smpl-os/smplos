@@ -1,0 +1,177 @@
+# smplOS keybinding snapshot: every bind the stock config registers, as bindings_loader.lua
+# translates it for Hyprland. Regenerate with: tools/keybind-check snapshot --update
+# Columns: source | chord | description | text in the bind file -> hl.bind() action {options}
+# A "policy on" line shows what a workspace-policy session gets where it differs.
+stock | SUPER+RETURN | Terminal | exec terminal -> exec_cmd("terminal")
+stock | SUPER+SPACE | Start Menu | exec toggle-start-menu -> exec_cmd("toggle-start-menu")
+stock | SUPER+SUPER_L |  | exec toggle-start-menu -> exec_cmd("toggle-start-menu") {"ignore_mods":true,"release":true}
+stock | CTRL+ALT+SPACE | Start Menu (VM) | exec toggle-start-menu -> exec_cmd("toggle-start-menu")
+stock | SUPER+A | App Center | exec toggle-app-center -> exec_cmd("toggle-app-center")
+stock | SUPER+SHIFT+F | File manager | exec focus-or-launch --current-workspace nemo nemo -> exec_cmd("focus-or-launch --current-workspace nemo nemo")
+stock | SUPER+CTRL+SHIFT+F | File manager (administrator) | exec nemo-admin -> exec_cmd("nemo-admin")
+stock | SUPER+ALT+SHIFT+F | File manager (floating) | exec nemo --class nemo-float -> exec_cmd("nemo --class nemo-float")
+stock | SUPER+SHIFT+B | Web browser | exec focus-web-browser -> exec_cmd("focus-web-browser")
+stock | SUPER+SHIFT+N | Neovim | exec terminal -e nvim -> exec_cmd("terminal -e nvim")
+stock | SUPER+N | Notification Center | exec toggle-notif-center -> exec_cmd("toggle-notif-center")
+stock | SUPER+CTRL+T | Task Manager (btop) | exec terminal -e btop -> exec_cmd("terminal -e btop")
+stock | CTRL+SHIFT+Escape | Task Manager (btop) | exec terminal -e btop -> exec_cmd("terminal -e btop")
+stock | SUPER+W | Close window | killactive -> window.close()
+stock | SUPER+SHIFT+R | Rescue all windows to this workspace | exec rescue-windows -> exec_cmd("rescue-windows")
+stock | SUPER+P | Pseudo window | pseudo -> window.pseudo()
+stock | SUPER+T | Toggle window floating/tiling | togglefloating -> window.float({"action":"toggle"})
+stock | SUPER+SHIFT+P | Pin window (sticky across workspaces) | exec hyprctl dispatch "hl.dsp.window.float({action='toggle'})" && hyprctl dispatch "hl.dsp.window.pin()" -> exec_cmd("hyprctl dispatch \"hl.dsp.window.float({action='toggle'})\" && hyprctl dispatch \"hl.dsp.window.pin()\"")
+stock | SUPER+F | Full screen | fullscreen 0 -> window.fullscreen({"mode":"fullscreen"})
+stock | SUPER+CTRL+F | Tiled full screen | fullscreenstate 0 2 -> window.fullscreen_state({"client":2,"internal":0})
+stock | SUPER+ALT+F | Full width | fullscreen 1 -> window.fullscreen({"mode":"maximized"})
+stock | SUPER+LEFT | Move focus left | movefocus l -> focus({"direction":"left"})
+stock | SUPER+RIGHT | Move focus right | movefocus r -> focus({"direction":"right"})
+stock | SUPER+UP | Move focus up | movefocus u -> focus({"direction":"up"})
+stock | SUPER+DOWN | Move focus down | movefocus d -> focus({"direction":"down"})
+stock | SUPER+bracketright | Scroll to next column | layoutmsg move +col -> layout("move +col")
+stock | SUPER+bracketleft | Scroll to previous column | layoutmsg move -col -> layout("move -col")
+stock | SUPER+backslash | Center focused column in view | layoutmsg center -> layout("center")
+stock | SUPER+SHIFT+bracketright | Pan view right | layoutmsg move -400 -> layout("move -400") {"repeating":true}
+stock | SUPER+SHIFT+bracketleft | Pan view left | layoutmsg move +400 -> layout("move +400") {"repeating":true}
+stock | SUPER+CTRL+SHIFT+LEFT | Move column left | layoutmsg swapcol l -> layout("swapcol l")
+stock | SUPER+CTRL+SHIFT+RIGHT | Move column right | layoutmsg swapcol r -> layout("swapcol r")
+stock | SUPER+R | Expand column to fill | layoutmsg fit expand -> layout("fit expand")
+stock | SUPER+minus | Side-by-side (50/50 columns) | layoutmsg colresize all 0.5 -> layout("colresize all 0.5")
+stock | SUPER+equal | Restore full-width columns | layoutmsg colresize all 0.95 -> layout("colresize all 0.95")
+stock | SUPER+SHIFT+minus | Narrow focused column | layoutmsg colresize -conf -> layout("colresize -conf")
+stock | SUPER+SHIFT+equal | Widen focused column | layoutmsg colresize +conf -> layout("colresize +conf")
+stock | SUPER+1 | Switch to workspace 1 | workspace 1 -> <function>
+stock | SUPER+2 | Switch to workspace 2 | workspace 2 -> <function>
+stock | SUPER+3 | Switch to workspace 3 | workspace 3 -> <function>
+stock | SUPER+4 | Switch to workspace 4 | workspace 4 -> <function>
+stock | SUPER+5 | Switch to workspace 5 | workspace 5 -> <function>
+stock | SUPER+6 | Switch to workspace 6 | workspace 6 -> <function>
+stock | SUPER+7 | Switch to workspace 7 | workspace 7 -> <function>
+stock | SUPER+8 | Switch to workspace 8 | workspace 8 -> <function>
+stock | SUPER+9 | Switch to workspace 9 | workspace 9 -> <function>
+stock | SUPER+0 | Switch to workspace 10 | workspace 10 -> <function>
+stock | SUPER+SHIFT+1 | Move window to workspace 1 | movetoworkspace 1 -> window.move({"workspace":1})
+    policy on -> exec_cmd("workspace-ctl send 1")
+stock | SUPER+SHIFT+2 | Move window to workspace 2 | movetoworkspace 2 -> window.move({"workspace":2})
+    policy on -> exec_cmd("workspace-ctl send 2")
+stock | SUPER+SHIFT+3 | Move window to workspace 3 | movetoworkspace 3 -> window.move({"workspace":3})
+    policy on -> exec_cmd("workspace-ctl send 3")
+stock | SUPER+SHIFT+4 | Move window to workspace 4 | movetoworkspace 4 -> window.move({"workspace":4})
+    policy on -> exec_cmd("workspace-ctl send 4")
+stock | SUPER+SHIFT+5 | Move window to workspace 5 | movetoworkspace 5 -> window.move({"workspace":5})
+    policy on -> exec_cmd("workspace-ctl send 5")
+stock | SUPER+SHIFT+6 | Move window to workspace 6 | movetoworkspace 6 -> window.move({"workspace":6})
+    policy on -> exec_cmd("workspace-ctl send 6")
+stock | SUPER+SHIFT+7 | Move window to workspace 7 | movetoworkspace 7 -> window.move({"workspace":7})
+    policy on -> exec_cmd("workspace-ctl send 7")
+stock | SUPER+SHIFT+8 | Move window to workspace 8 | movetoworkspace 8 -> window.move({"workspace":8})
+    policy on -> exec_cmd("workspace-ctl send 8")
+stock | SUPER+SHIFT+9 | Move window to workspace 9 | movetoworkspace 9 -> window.move({"workspace":9})
+    policy on -> exec_cmd("workspace-ctl send 9")
+stock | SUPER+SHIFT+0 | Move window to workspace 10 | movetoworkspace 10 -> window.move({"workspace":10})
+    policy on -> exec_cmd("workspace-ctl send 10")
+stock | SUPER+ALT+SHIFT+1 | Move window silently to workspace 1 | movetoworkspacesilent 1 -> window.move({"follow":false,"workspace":1})
+    policy on -> exec_cmd("workspace-ctl send 1 --silent")
+stock | SUPER+ALT+SHIFT+2 | Move window silently to workspace 2 | movetoworkspacesilent 2 -> window.move({"follow":false,"workspace":2})
+    policy on -> exec_cmd("workspace-ctl send 2 --silent")
+stock | SUPER+ALT+SHIFT+3 | Move window silently to workspace 3 | movetoworkspacesilent 3 -> window.move({"follow":false,"workspace":3})
+    policy on -> exec_cmd("workspace-ctl send 3 --silent")
+stock | SUPER+ALT+SHIFT+4 | Move window silently to workspace 4 | movetoworkspacesilent 4 -> window.move({"follow":false,"workspace":4})
+    policy on -> exec_cmd("workspace-ctl send 4 --silent")
+stock | SUPER+ALT+SHIFT+5 | Move window silently to workspace 5 | movetoworkspacesilent 5 -> window.move({"follow":false,"workspace":5})
+    policy on -> exec_cmd("workspace-ctl send 5 --silent")
+stock | SUPER+ALT+SHIFT+6 | Move window silently to workspace 6 | movetoworkspacesilent 6 -> window.move({"follow":false,"workspace":6})
+    policy on -> exec_cmd("workspace-ctl send 6 --silent")
+stock | SUPER+ALT+SHIFT+7 | Move window silently to workspace 7 | movetoworkspacesilent 7 -> window.move({"follow":false,"workspace":7})
+    policy on -> exec_cmd("workspace-ctl send 7 --silent")
+stock | SUPER+ALT+SHIFT+8 | Move window silently to workspace 8 | movetoworkspacesilent 8 -> window.move({"follow":false,"workspace":8})
+    policy on -> exec_cmd("workspace-ctl send 8 --silent")
+stock | SUPER+ALT+SHIFT+9 | Move window silently to workspace 9 | movetoworkspacesilent 9 -> window.move({"follow":false,"workspace":9})
+    policy on -> exec_cmd("workspace-ctl send 9 --silent")
+stock | SUPER+ALT+SHIFT+0 | Move window silently to workspace 10 | movetoworkspacesilent 10 -> window.move({"follow":false,"workspace":10})
+    policy on -> exec_cmd("workspace-ctl send 10 --silent")
+stock | SUPER+S | Signal | exec toggle-messenger "signal" signal-desktop -> exec_cmd("toggle-messenger \"signal\" signal-desktop")
+stock | SUPER+CTRL+S | Toggle scratchpad | togglespecialworkspace scratchpad -> workspace.toggle_special("scratchpad")
+stock | SUPER+ALT+S | Move window to scratchpad | movetoworkspacesilent special:scratchpad -> window.move({"follow":false,"workspace":"special:scratchpad"})
+stock | SUPER+TAB | Next workspace | workspace +1 -> focus({"workspace":"+1"})
+    policy on -> exec_cmd("workspace-ctl select +1")
+stock | SUPER+SHIFT+TAB | Previous workspace | workspace -1 -> focus({"workspace":"-1"})
+    policy on -> exec_cmd("workspace-ctl select -1")
+stock | SUPER+CTRL+TAB | Former workspace | workspace previous -> focus({"workspace":"previous"})
+    policy on -> exec_cmd("workspace-ctl select previous")
+stock | SUPER+CTRL+LEFT | Move window to prev monitor | exec window-to-monitor -1 -> exec_cmd("window-to-monitor -1")
+stock | SUPER+CTRL+RIGHT | Move window to next monitor | exec window-to-monitor +1 -> exec_cmd("window-to-monitor +1")
+stock | SUPER+ALT+SHIFT+LEFT | Move workspace to left monitor | movecurrentworkspacetomonitor l -> workspace.move({"monitor":"left"})
+    policy on -> exec_cmd("workspace-ctl move-workspace left")
+stock | SUPER+ALT+SHIFT+RIGHT | Move workspace to right monitor | movecurrentworkspacetomonitor r -> workspace.move({"monitor":"right"})
+    policy on -> exec_cmd("workspace-ctl move-workspace right")
+stock | SUPER+ALT+SHIFT+UP | Move workspace to up monitor | movecurrentworkspacetomonitor u -> workspace.move({"monitor":"up"})
+    policy on -> exec_cmd("workspace-ctl move-workspace up")
+stock | SUPER+ALT+SHIFT+DOWN | Move workspace to down monitor | movecurrentworkspacetomonitor d -> workspace.move({"monitor":"down"})
+    policy on -> exec_cmd("workspace-ctl move-workspace down")
+stock | SUPER+SHIFT+LEFT | Swap window left | swapwindow l -> window.swap({"direction":"left"})
+stock | SUPER+SHIFT+RIGHT | Swap window right | swapwindow r -> window.swap({"direction":"right"})
+stock | SUPER+SHIFT+UP | Swap window up | swapwindow u -> window.swap({"direction":"up"})
+stock | SUPER+SHIFT+DOWN | Swap window down | swapwindow d -> window.swap({"direction":"down"})
+stock | SUPER+CTRL+R | Resize mode (arrow keys to resize - Esc to exit) | submap resize -> submap("resize")
+stock | resize: LEFT | Shrink window width | resizeactive -20 0 -> window.resize({"relative":true,"x":-20,"y":0}) {"repeating":true}
+stock | resize: RIGHT | Expand window width | resizeactive 20 0 -> window.resize({"relative":true,"x":20,"y":0}) {"repeating":true}
+stock | resize: UP | Shrink window height | resizeactive 0 -20 -> window.resize({"relative":true,"x":0,"y":-20}) {"repeating":true}
+stock | resize: DOWN | Expand window height | resizeactive 0 20 -> window.resize({"relative":true,"x":0,"y":20}) {"repeating":true}
+stock | resize: ESCAPE | Exit resize mode | submap reset -> submap("reset")
+stock | resize: RETURN | Exit resize mode | submap reset -> submap("reset")
+stock | SUPER+mouse_down | Scroll workspace group forward | exec workspace-group +1 -> exec_cmd("workspace-group +1")
+stock | SUPER+mouse_up | Scroll workspace group backward | exec workspace-group -1 -> exec_cmd("workspace-group -1")
+stock | SUPER+mouse:272 | Move window | movewindow -> window.drag() {"mouse":true}
+stock | SUPER+mouse:273 | Resize window | resizewindow -> window.resize() {"mouse":true}
+stock | SUPER+G | Toggle window grouping | togglegroup -> group.toggle()
+stock | SUPER+ALT+G | Move window out of group | moveoutofgroup -> group.move_window()
+stock | SUPER+ALT+LEFT | Move window to group on left | moveintogroup l -> group.move_window({"direction":"left"})
+stock | SUPER+ALT+RIGHT | Move window to group on right | moveintogroup r -> group.move_window({"direction":"right"})
+stock | SUPER+ALT+UP | Move window to group on top | moveintogroup u -> group.move_window({"direction":"up"})
+stock | SUPER+ALT+DOWN | Move window to group on bottom | moveintogroup d -> group.move_window({"direction":"down"})
+stock | SUPER+ALT+TAB | Next window in group | changegroupactive f -> group.next()
+stock | SUPER+ALT+SHIFT+TAB | Previous window in group | changegroupactive b -> group.prev()
+stock | ALT+TAB | Cycle windows | exec layout-toggle tab next -> exec_cmd("layout-toggle tab next")
+stock | ALT+SHIFT+TAB | Cycle windows (reverse) | exec layout-toggle tab prev -> exec_cmd("layout-toggle tab prev")
+stock | ALT+SHIFT_L | Arm layout switch | exec layout-toggle arm -> exec_cmd("layout-toggle arm") {"non_consuming":true}
+stock | ALT+SHIFT_R | Arm layout switch | exec layout-toggle arm -> exec_cmd("layout-toggle arm") {"non_consuming":true}
+stock | ALT+SHIFT_L | Switch keyboard layout | exec layout-toggle fire -> exec_cmd("layout-toggle fire") {"ignore_mods":true,"non_consuming":true,"release":true}
+stock | ALT+SHIFT_R | Switch keyboard layout | exec layout-toggle fire -> exec_cmd("layout-toggle fire") {"ignore_mods":true,"non_consuming":true,"release":true}
+stock | ALT+ALT_L | Switch keyboard layout | exec layout-toggle fire -> exec_cmd("layout-toggle fire") {"ignore_mods":true,"non_consuming":true,"release":true}
+stock | ALT+ALT_R | Switch keyboard layout | exec layout-toggle fire -> exec_cmd("layout-toggle fire") {"ignore_mods":true,"non_consuming":true,"release":true}
+stock | SUPER+SHIFT+K | Settings | exec settings --tab keyboard & -> exec_cmd("settings --tab keyboard &")
+stock | SUPER+CTRL+X | Toggle dictation | exec dictation-toggle -> exec_cmd("dictation-toggle")
+stock | SUPER+ESCAPE | System menu | exec powermenu -> exec_cmd("powermenu")
+stock | SUPER+L | Lock system | exec lock-screen -> exec_cmd("lock-screen")
+stock | SUPER+K | Show keybindings | exec settings --tab keybindings & -> exec_cmd("settings --tab keybindings &")
+stock | SUPER+SHIFT+SPACE | Toggle bar | exec bar-ctl toggle -> exec_cmd("bar-ctl toggle")
+stock | SUPER+SHIFT+T | Theme picker | exec theme-picker -> exec_cmd("theme-picker")
+stock | SUPER+SHIFT+W | Next wallpaper | exec theme-bg-next -> exec_cmd("theme-bg-next")
+stock | SUPER+BACKSPACE | Toggle window transparency | exec hyprctl dispatch "hl.dsp.window.set_prop({prop='opaque',value='toggle'})" -> exec_cmd("hyprctl dispatch \"hl.dsp.window.set_prop({prop='opaque',value='toggle'})\"")
+stock | SUPER+COMMA | Dismiss last notification | exec dunstctl close -> exec_cmd("dunstctl close")
+stock | SUPER+SHIFT+COMMA | Dismiss all notifications | exec dunstctl close-all -> exec_cmd("dunstctl close-all")
+stock | SUPER+ALT+COMMA | Invoke last notification | exec dunstctl action -> exec_cmd("dunstctl action")
+stock | PRINT | Screenshot region (with editor) | exec screenshot region edit -> exec_cmd("screenshot region edit")
+stock | SHIFT+PRINT | Screenshot region (quick save) | exec screenshot region quick -> exec_cmd("screenshot region quick")
+stock | SUPER+PRINT | Color picker | exec pkill hyprpicker || hyprpicker -a -> exec_cmd("pkill hyprpicker || hyprpicker -a")
+stock | SUPER+CTRL+SHIFT+A | Screen recorder (Kooha) | exec kooha -> exec_cmd("kooha")
+stock | XF86AudioRaiseVolume | Volume up | exec volume-ctl up 5 -> exec_cmd("volume-ctl up 5") {"locked":true,"repeating":true}
+stock | XF86AudioLowerVolume | Volume down | exec volume-ctl down 5 -> exec_cmd("volume-ctl down 5") {"locked":true,"repeating":true}
+stock | XF86AudioMute | Mute | exec volume-ctl toggle -> exec_cmd("volume-ctl toggle") {"locked":true}
+stock | XF86MonBrightnessUp | Brightness up | exec brightness-ctl 5 up -> exec_cmd("brightness-ctl 5 up") {"locked":true,"repeating":true}
+stock | XF86MonBrightnessDown | Brightness down | exec brightness-ctl 5 down -> exec_cmd("brightness-ctl 5 down") {"locked":true,"repeating":true}
+stock | XF86AudioPlay | Play/Pause | exec playerctl play-pause -> exec_cmd("playerctl play-pause") {"locked":true}
+stock | XF86AudioPause | Pause | exec playerctl play-pause -> exec_cmd("playerctl play-pause") {"locked":true}
+stock | XF86AudioNext | Next track | exec playerctl next -> exec_cmd("playerctl next") {"locked":true}
+stock | XF86AudioPrev | Previous track | exec playerctl previous -> exec_cmd("playerctl previous") {"locked":true}
+stock | SUPER+CTRL+ALT+SHIFT+E | Exit Hyprland | exit -> exit()
+stock | SUPER+CTRL+N | Launch Chat | exec launch-webapp "--secure" "--clear-on-exit" "--name" "chat" "https://www.bing.com/chat" -> exec_cmd("launch-webapp \"--secure\" \"--clear-on-exit\" \"--name\" \"chat\" \"https://www.bing.com/chat\"")
+stock | SUPER+CTRL+A | Launch Amazon | exec launch-webapp "--name" "amazon" "https://www.amazon.com" -> exec_cmd("launch-webapp \"--name\" \"amazon\" \"https://www.amazon.com\"")
+xr | CTRL+SHIFT+C |  | exec xrctl recenter -> exec_cmd("xrctl recenter")
+xr | CTRL+SHIFT+X |  | exec pkill -x xr-workspace || xr-glasses-hotplugd --once -> exec_cmd("pkill -x xr-workspace || xr-glasses-hotplugd --once")
+emergency | CTRL+ALT+T |  | exec terminal -> exec_cmd("terminal")
+emergency | CTRL+ALT+U |  | exec smplos-update --mode full -> exec_cmd("smplos-update --mode full")
+emergency | CTRL+ALT+R |  | exec hyprctl reload -> exec_cmd("hyprctl reload")
+emergency | SUPER+CTRL+D |  | exec screen-recover -> exec_cmd("screen-recover")
+emergency | CTRL+ALT+A |  | exec app-center -> exec_cmd("app-center")
+popup_watchers | mouse:272 | _popup_click_check | <lua> -> exec_cmd("popup-click-check") {"non_consuming":true}

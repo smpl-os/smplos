@@ -3,26 +3,73 @@
 # Launched by app-center "Update" buttons or manually.
 # Opens in the user's default terminal.
 #
-# Update order (full mode):
-#   1. smplos-os-update   — git pull smplOS repo, sync scripts, run migrations
-#   2. pacman -Syu        — general system packages, excluding critical stack
-#   3. smplos-update-apps — forked apps from GitHub (smpl-apps, st-smpl, nemo-smpl, micro)
-#   4. paru -Sua          — AUR packages, excluding critical stack
-#   5. flatpak update     — Flatpak apps
-#   6. critical bundle    — optional, explicit kernel/driver/compositor bundle
+# Refresh scripts, upgrade the complete base, deploy the desktop/native apps,
+# then verify installed files, shared libraries, package state and the session.
 #
 # Critical stack policy is source-controlled in the smplOS repo so App Center
 # and CLI both follow the same behavior.
 
-# Parse --mode flag: 'apps' skips kernel/drivers; 'full' is a complete system update
+set -o pipefail
+
+if [[ -z "${SMPLOS_UPDATE_AUTH+x}" && -e "$HOME/.config/smplos/update-auth" ]]; then
+    SMPLOS_UPDATE_AUTH=$(cat -- "$HOME/.config/smplos/update-auth") || exit 1
+fi
+SMPLOS_UPDATE_AUTH="${SMPLOS_UPDATE_AUTH-sudo}"
+
+smplos_privileged() {
+    if [[ "${SMPLOS_UPDATE_AUTH:-sudo}" == polkit ]]; then
+        local executable
+        executable=$(command -v "$1") || return 1
+        shift
+        python3 "$SMPLOS_UPDATE_PRIVILEGED_HELPER" --request "$SMPLOS_UPDATE_PRIVILEGED_SOCKET" -- "$executable" "$@"
+    else
+        command sudo -n "$@"
+    fi
+}
+
+prepare_package_hook_environment() {
+    if [[ "${SKIP_AUTOSNAP:-}" == 1 ]] ||
+        [[ ! -e /usr/share/libalpm/hooks/00-timeshift-autosnap.hook ]]; then
+        return 0
+    fi
+    if command -v timeshift >/dev/null 2>&1 &&
+        ! timeout 10 timeshift --version >/dev/null 2>&1; then
+        export SKIP_AUTOSNAP=1
+        echo "  WARNING: Timeshift is currently broken; autosnap is skipped for this run so package repair can complete." >&2
+    fi
+}
+
+# Apps mode never performs a partial host-package upgrade.
 UPDATE_MODE="full"
-for arg in "$@"; do
-    case "$arg" in
-        --mode) ;;
-        apps)   UPDATE_MODE="apps" ;;
-        full)   UPDATE_MODE="full" ;;
+BOOTSTRAP_ONLY=0
+LEGACY_HANDOFF=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --mode)
+            [[ "${2:-}" == full || "${2:-}" == apps ]] || {
+                echo "Usage: smplos-update [--mode full|apps]" >&2; exit 1;
+            }
+            UPDATE_MODE="$2"; shift ;;
+        --auth)
+            [[ "${2:-}" == sudo || "${2:-}" == polkit ]] || {
+                echo "ERROR: --auth requires sudo or polkit" >&2; exit 1;
+            }
+            SMPLOS_UPDATE_AUTH="$2"; shift ;;
+        --bootstrap-only) BOOTSTRAP_ONLY=1 ;;
+        --legacy-handoff)
+            [[ -n "${2:-}" ]] || { echo "Missing handoff record" >&2; exit 1; }
+            LEGACY_HANDOFF="$2"; shift ;;
+        -h|--help) echo "Usage: smplos-update [--mode full|apps] [--auth sudo|polkit] [--bootstrap-only]"; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
+    shift
 done
+[[ "$SMPLOS_UPDATE_AUTH" == sudo || "$SMPLOS_UPDATE_AUTH" == polkit ]] || {
+    echo "ERROR: invalid update authentication preference: $SMPLOS_UPDATE_AUTH" >&2; exit 1;
+}
+export SMPLOS_UPDATE_AUTH
+export -f smplos_privileged
+prepare_package_hook_environment
 
 # ── Notification helper ──────────────────────────────────────────────────────
 # Never emit the "Cannot autolaunch D-Bus without X11 $DISPLAY" noise when
@@ -36,18 +83,67 @@ notify() {
     echo "smplOS Update: $1${2:+ — $2}" >&2
 }
 
-# Resolve our own absolute path — pkexec requires one — regardless of how we
-# were invoked (`smplos-update`, `bash smplos-update`, a relative path, …).
+startup_fail() {
+    local message="$1${STARTUP_LOG:+ Startup log: $STARTUP_LOG}"
+    local title="${2:-Update OS could not start}" notification_script="${3:-}"
+    stop_sudo_keepalive
+    release_update_lock || exit 1
+    if [[ -n "$notification_script" ]]; then
+        echo "smplOS Update: $title - $message" >&2
+        setsid -f bash "$notification_script" 9>&- >/dev/null 2>&1 ||
+            notify "$title" "$message"
+    else
+        notify "$title" "$message"
+    fi
+    [[ ! -t 0 || "${SMPLOS_UPDATE_NO_HOLD:-0}" == 1 ]] ||
+        read -r -p "Update could not start. Press Enter to close. " _
+    exit 1
+}
+
+# Resolve the entrypoint before opening a terminal or refreshing scripts.
 SELF="$(readlink -f "$0")"
+
+check_update_power() {
+    local supplies="${1:-/sys/class/power_supply}" path type status scope
+    local batteries=0 online=0 charging=0 discharging=0
+    [[ -d "$supplies" && -r "$supplies" ]] || {
+        echo "ERROR: cannot inspect system power supplies; update not started." >&2
+        return 1
+    }
+    for path in "$supplies"/*; do
+        [[ -e "$path" ]] || continue
+        type=$(cat "$path/type") || return 1
+        scope=""
+        if [[ -f "$path/scope" ]]; then
+            scope=$(cat "$path/scope") || return 1
+        fi
+        [[ "$scope" != Device ]] || continue
+        case "${path##*/}" in hid-*|hidpp_battery_*) continue ;; esac
+        if [[ "$type" == Battery ]]; then
+            if [[ -f "$path/present" && "$(cat "$path/present")" == 0 ]]; then
+                continue
+            fi
+            batteries=$((batteries + 1))
+            status=$(cat "$path/status") || return 1
+            echo "  Battery ${path##*/}: $status$(if [[ -r "$path/capacity" ]]; then printf ' (%s%%)' "$(cat "$path/capacity")"; fi)"
+            [[ "$status" != Charging ]] || charging=1
+            [[ "$status" != Discharging ]] || discharging=1
+        elif [[ -f "$path/online" ]]; then
+            [[ "$(cat "$path/online")" != 1 ]] || online=1
+        fi
+    done
+    if [[ $batteries -gt 0 && ( $discharging -eq 1 || ( $online -eq 0 && $charging -eq 0 ) ) ]]; then
+        echo "ERROR: connect the laptop to external power, then retry Update OS." >&2
+        echo "  Even a full battery is not a substitute for plugged-in power." >&2
+        return 1
+    fi
+    echo "  Power check: OK"
+}
 
 # ── Presentation ─────────────────────────────────────────────────────────────
 # The update must show its progress in a terminal window. Crucially, we do NOT
-# open that window as root: pkexec sanitizes the environment (drops
-# WAYLAND_DISPLAY, XDG_RUNTIME_DIR, DISPLAY, DBUS_SESSION_BUS_ADDRESS), so a
-# root-owned terminal has no compositor to connect to and silently fails — the
-# App Center just asks for a password and then nothing appears. Instead we open
-# the terminal as the *user* (who can see the compositor) first, then elevate
-# with pkexec inline on that terminal's tty.
+# open that window as root: the desktop user owns the session and sudo's tty
+# credential context. Only individual system operations elevate.
 #
 # `[[ -t 1 ]]` is true when we already have a terminal: a real CLI invocation,
 # or the child we re-spawn inside a fresh terminal window just below.
@@ -68,67 +164,283 @@ if [[ ! -t 1 && $EUID -ne 0 ]]; then
         notify "smplOS Update" "No terminal emulator found"
         exit 1
     fi
-    exec "$TERM_BIN" -e bash "$SELF" "$@"
-fi
-
-# ── Elevate to root — inline, on the current terminal ────────────────────────
-# We now have a tty (a real CLI, or the window we opened as the user above), so
-# pkexec prompts right here and all update output stays in this terminal. No
-# environment needs to survive pkexec: we're already displaying in a terminal.
-if [[ $EUID -ne 0 ]]; then
-    exec pkexec bash "$SELF" "$@"
-fi
-
-# ── Restore invoker context after pkexec ─────────────────────────────────────
-# pkexec strips the environment, so once we re-enter as root, $HOME is /root
-# and $USER is root. But every smplOS path — SMPLOS_PATH, the git repo,
-# migration markers, update log dir, hypr configs — is anchored on the
-# INVOKING user's $HOME. Without this block, the entire update silently
-# no-ops against /root/.local/share/smplos/repo (which does not exist), and
-# nothing ever lands on disk. This bug ("I press Update OS but nothing
-# happens") was invisible because git errors were being swallowed downstream.
-#
-# We derive the invoker from PKEXEC_UID (set by pkexec) or SUDO_UID (set by
-# sudo), resolve /etc/passwd, then rewrite HOME/USER/LOGNAME. Also expose
-# SMPLOS_INVOKER_* so nested scripts (smplos-os-update, smplos-migrate) can
-# runuser back to the invoker for user-owned file operations.
-if [[ $EUID -eq 0 ]]; then
-    _invoker_uid="${PKEXEC_UID:-${SUDO_UID:-}}"
-    if [[ -n "${_invoker_uid:-}" && "$_invoker_uid" != "0" ]]; then
-        _invoker_ent="$(getent passwd "$_invoker_uid" 2>/dev/null || true)"
-        if [[ -n "$_invoker_ent" ]]; then
-            export SMPLOS_INVOKER_UID="$_invoker_uid"
-            export SMPLOS_INVOKER_USER="$(cut -d: -f1 <<<"$_invoker_ent")"
-            export SMPLOS_INVOKER_HOME="$(cut -d: -f6 <<<"$_invoker_ent")"
-            export HOME="$SMPLOS_INVOKER_HOME"
-            export USER="$SMPLOS_INVOKER_USER"
-            export LOGNAME="$SMPLOS_INVOKER_USER"
-        fi
+    launch_args=(--mode "$UPDATE_MODE")
+    [[ $BOOTSTRAP_ONLY -eq 0 ]] || launch_args+=(--bootstrap-only)
+    [[ -z "$LEGACY_HANDOFF" ]] || launch_args+=(--legacy-handoff "$LEGACY_HANDOFF")
+    # Terminal servers may close inherited descriptors or retain them outside
+    # the child. The tty coordinator must acquire its own lock in either case.
+    if [[ "${SMPLOS_UPDATE_LOCKED:-0}" == 1 ]]; then
+        exec 9>&-
+        unset SMPLOS_UPDATE_LOCKED
     fi
-    unset _invoker_uid _invoker_ent
+    exec "$TERM_BIN" -e bash "$SELF" "${launch_args[@]}"
 fi
 
-UPDATE_SCRIPT=$(mktemp /tmp/smplos-update.XXXXXX.sh)
+# Keep one user's tty/sudo credential context for the entire run. Root-owned
+# orchestration followed by runuser created unrelated authentication contexts.
+if [[ $EUID -eq 0 ]]; then
+    echo "Run smplos-update as your desktop user, without sudo or pkexec." >&2
+    exit 1
+fi
+export PATH="/usr/local/sbin:/usr/local/bin:$PATH"
+SMPLOS_PATH="${SMPLOS_PATH:-$HOME/.local/share/smplos}"
+export SMPLOS_UPDATE_COORDINATOR=1
+LOG_DIR="$HOME/.local/state/smplos/update"
+UPDATE_SCRIPT=""
+STARTUP_LOG=""
+stop_sudo_keepalive() {
+    if [[ -n "${SMPLOS_SUDO_KEEPALIVE_PID:-}" ]]; then
+        kill "$SMPLOS_SUDO_KEEPALIVE_PID" 2>/dev/null || true
+        wait "$SMPLOS_SUDO_KEEPALIVE_PID" 2>/dev/null || true
+        unset SMPLOS_SUDO_KEEPALIVE_PID
+    fi
+    if [[ -n "${SMPLOS_UPDATE_PRIVILEGED_DIR:-}" ]]; then
+        if [[ -S "$SMPLOS_UPDATE_PRIVILEGED_SOCKET" ]]; then
+            python3 "$SMPLOS_UPDATE_PRIVILEGED_HELPER" --stop "$SMPLOS_UPDATE_PRIVILEGED_SOCKET" ||
+                echo "ERROR: could not close the authenticated update channel" >&2
+        fi
+        if [[ -d "$SMPLOS_UPDATE_PRIVILEGED_DIR" ]]; then
+            rmdir -- "$SMPLOS_UPDATE_PRIVILEGED_DIR" ||
+                echo "ERROR: could not remove the update authentication directory" >&2
+        fi
+        unset SMPLOS_UPDATE_PRIVILEGED_DIR
+    fi
+}
+release_update_lock() {
+    if [[ "${SMPLOS_UPDATE_LOCKED:-0}" == 1 ]]; then
+        flock -u 9 || { echo "ERROR: cannot release the update lock" >&2; return 1; }
+        exec 9>&-
+        unset SMPLOS_UPDATE_LOCKED
+    fi
+    UPDATE_LOCK_RELEASED=1
+}
+check_reboot_before_update() {
+    [[ "$UPDATE_MODE" == full && $BOOTSTRAP_ONLY -eq 0 ]] || return 0
+    local state="$LOG_DIR/status" helper="" candidate status=0
+    [[ -f "$state" ]] || return 0
+    awk -F= '
+        $1 == "status" { status=$2; statuses++ }
+        $1 == "stage" { stage=$2; stages++ }
+        $1 == "core_verified" { core=$2; cores++ }
+        END { exit !(statuses == 1 && stages == 1 && cores == 1 &&
+            (status == "complete" || status == "complete-with-warnings") &&
+            stage == "finished" && core == "1") }
+    ' "$state" || return 0
+    for candidate in "${SELF%/*}/../lib/smplos/smplos-reboot.sh" \
+        "${SELF%/*}/../lib/smplos-reboot.sh" \
+        "$SMPLOS_PATH/repo/src/shared/lib/smplos-reboot.sh"; do
+        [[ -r "$candidate" ]] || continue
+        helper="$candidate"
+        break
+    done
+    if [[ -z "$helper" ]]; then
+        # Older installations acquire the helper during the verified bootstrap.
+        [[ "${1:-}" != allow-bootstrap ]] || return 0
+        startup_fail "Cannot check whether a reboot is required: updater helper is missing."
+    fi
+    source "$helper" || startup_fail "Cannot load the pending-reboot check."
+    smplos_reboot_pending || status=$?
+    case "$status" in
+        0)
+            local notifier=""
+            for candidate in "$SMPLOS_PATH/repo/src/shared/bin/smplos-reboot-notify" \
+                "${SELF%/*}/smplos-reboot-notify"; do
+                [[ -r "$candidate" ]] || continue
+                notifier="$candidate"
+                break
+            done
+            startup_fail "The previous update is complete. Save your work and reboot before running Update OS again." \
+                "Reboot required" "$notifier"
+            ;;
+        1) return 0 ;;
+        *) startup_fail "Cannot verify whether a reboot is required; inspect the reboot marker before retrying." ;;
+    esac
+}
+authenticate_update() {
+    if [[ "${SMPLOS_SUDO_READY:-0}" == 1 ]]; then
+        if [[ "$SMPLOS_UPDATE_AUTH" == polkit && "${SMPLOS_UPDATE_PRIVILEGED_OWNER:-}" != "$$" ]]; then
+            startup_fail "The legacy authentication session cannot be reused. Restart Update OS using the refreshed entrypoint."
+        fi
+        return 0
+    fi
+    if [[ "$SMPLOS_UPDATE_AUTH" == polkit ]]; then
+        command -v pkexec >/dev/null || startup_fail "Polkit authentication requires pkexec."
+        SMPLOS_UPDATE_PRIVILEGED_HELPER="${SELF%/*}/smplos-update-privileged"
+        [[ -r "$SMPLOS_UPDATE_PRIVILEGED_HELPER" ]] ||
+            startup_fail "The single-authentication update helper is missing."
+        local owner_start
+        owner_start=$(python3 "$SMPLOS_UPDATE_PRIVILEGED_HELPER" --identity "$$") ||
+            startup_fail "Cannot establish update coordinator identity."
+        SMPLOS_UPDATE_PRIVILEGED_DIR=$(mktemp -d /tmp/smplos-update-auth.XXXXXX) ||
+            startup_fail "Cannot prepare the private update authentication channel."
+        SMPLOS_UPDATE_PRIVILEGED_SOCKET="$SMPLOS_UPDATE_PRIVILEGED_DIR/broker/socket"
+        command pkexec --disable-internal-agent /usr/bin/python3 "$SMPLOS_UPDATE_PRIVILEGED_HELPER" \
+            --serve "$SMPLOS_UPDATE_PRIVILEGED_DIR" "$$" "$UID" "$owner_start" &
+        SMPLOS_UPDATE_PRIVILEGED_PID=$!
+        SMPLOS_UPDATE_PRIVILEGED_OWNER=$$
+        export SMPLOS_UPDATE_PRIVILEGED_HELPER SMPLOS_UPDATE_PRIVILEGED_DIR \
+            SMPLOS_UPDATE_PRIVILEGED_SOCKET SMPLOS_UPDATE_PRIVILEGED_PID SMPLOS_UPDATE_PRIVILEGED_OWNER
+        python3 "$SMPLOS_UPDATE_PRIVILEGED_HELPER" --wait "$SMPLOS_UPDATE_PRIVILEGED_SOCKET" \
+            "$SMPLOS_UPDATE_PRIVILEGED_PID" ||
+            startup_fail "Polkit authentication cancelled or failed; update not started."
+        export SMPLOS_SUDO_READY=1
+        return 0
+    fi
+    command sudo -v || startup_fail "Authentication failed; update not started."
+    (
+        trap - EXIT INT HUP
+        sleeper=""
+        trap '[[ -z "$sleeper" ]] || kill "$sleeper" 2>/dev/null; exit' TERM
+        while true; do
+            sleep 30 & sleeper=$!
+            wait "$sleeper" || exit
+            command sudo -n -v || exit
+        done
+    ) 9>&- >/dev/null 2>&1 &
+    export SMPLOS_SUDO_KEEPALIVE_PID=$!
+    export SMPLOS_SUDO_READY=1
+}
+repair_update_state() {
+    local helper="$SMPLOS_PATH/repo/src/shared/bin/smplos-update-handoff"
+    [[ -r "$helper" ]] || {
+        echo "ERROR: updater state-repair helper is missing: $helper" >&2
+        return 1
+    }
+    echo "Checking legacy updater-state ownership."
+    smplos_privileged python3 "$helper" --repair-state --uid "$UID"
+}
+trap 'stop_sudo_keepalive; release_update_lock' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# Legacy root runners can leave the state directory or lock unwritable.
+# Authenticate once and repair only managed state, never remove the lock.
+if ! mkdir -p "$LOG_DIR" || [[ ! -w "$LOG_DIR" ]] ||
+    [[ -e "$LOG_DIR/update.lock" && ! -w "$LOG_DIR/update.lock" ]]; then
+    STARTUP_LOG=$(mktemp "${TMPDIR:-/tmp}/smplos-update-startup.XXXXXX.log") ||
+        startup_fail "Cannot create a private startup-repair log."
+    check_update_power 2>&1 | tee -a "$STARTUP_LOG" ||
+        startup_fail "Connect external power before repairing Update OS."
+    authenticate_update
+    repair_update_state 2>&1 | tee -a "$STARTUP_LOG" ||
+        startup_fail "Cannot restore updater-state access; existing state was preserved."
+    mkdir -p "$LOG_DIR" || startup_fail "Cannot create the update state directory: $LOG_DIR"
+fi
+if [[ "${SMPLOS_UPDATE_LOCKED:-0}" != 1 ]]; then
+    exec 9>>"$LOG_DIR/update.lock" ||
+        startup_fail "Cannot write $LOG_DIR/update.lock; existing state was preserved."
+fi
+flock -n 9 || startup_fail "Another smplOS update is already running."
+export SMPLOS_UPDATE_LOCKED=1
+check_reboot_before_update allow-bootstrap
+export SMPLOS_UPDATE_LOG_FILE="${SMPLOS_UPDATE_LOG_FILE:-$LOG_DIR/update-$(date +%Y%m%d-%H%M%S)-$$.log}"
+if [[ -n "$STARTUP_LOG" ]]; then
+    cat -- "$STARTUP_LOG" >> "$SMPLOS_UPDATE_LOG_FILE" ||
+        startup_fail "Cannot retain the startup-repair transcript in the update log."
+fi
+bootstrap_fail() {
+    echo "ERROR: $* Log: $SMPLOS_UPDATE_LOG_FILE" | tee -a "$SMPLOS_UPDATE_LOG_FILE" >&2
+    [[ -z "$UPDATE_SCRIPT" ]] || rm -f -- "$UPDATE_SCRIPT"
+    stop_sudo_keepalive
+    release_update_lock || exit 1
+    [[ ! -t 0 || "${SMPLOS_UPDATE_NO_HOLD:-0}" == 1 ]] ||
+        read -r -p "Update could not start. Press Enter to close. " _
+    exit 1
+}
+
+if [[ -n "$LEGACY_HANDOFF" ]]; then
+    python3 "$SMPLOS_PATH/repo/src/shared/bin/smplos-update-handoff" --wait "$LEGACY_HANDOFF" \
+        2>&1 | tee -a "$SMPLOS_UPDATE_LOG_FILE" ||
+        bootstrap_fail "Automatic updater handoff failed; no package upgrade was started."
+fi
+if ! check_update_power 2>&1 | tee -a "$SMPLOS_UPDATE_LOG_FILE"; then
+    stop_sudo_keepalive
+    release_update_lock || exit 1
+    [[ ! -t 0 || "${SMPLOS_UPDATE_NO_HOLD:-0}" == 1 ]] ||
+        read -r -p "Plug in power, then press Enter to close and retry. " _
+    exit 1
+fi
+authenticate_update
+sudo() { smplos_privileged "$@"; }
+# Migrations using pkexec must reuse this run's authorization and package guard.
+pkexec() {
+    sudo "$@"
+}
+export -f sudo pkexec smplos_privileged
+
+# Refresh the orchestration itself before migrations or package transactions.
+# Never let a legacy installed helper perform the first Git synchronization.
+source_updater="$SMPLOS_PATH/repo/src/shared/bin/smplos-os-update"
+source_checker="$SMPLOS_PATH/repo/src/shared/bin/smplos-update-check"
+if [[ ! -r "$source_updater" || ! -r "$source_checker" ]] ||
+    ! grep -qxF 'SMPLOS_UPDATE_PROTOCOL=1' "$source_updater"; then
+    enrollment=/usr/local/bin/smplos-update-bootstrap
+    [[ -r "$enrollment" ]] || bootstrap_fail "Updater bootstrap is missing; no package upgrade was started."
+    enrollment_args=(--mode "$UPDATE_MODE")
+    [[ $BOOTSTRAP_ONLY -eq 0 ]] || enrollment_args+=(--bootstrap-only)
+    exec bash "$enrollment" "${enrollment_args[@]}"
+fi
+if [[ "${SMPLOS_UPDATER_REFRESHED:-0}" != 1 ]]; then
+    before=$(sha256sum "$SELF") || bootstrap_fail "Cannot read updater entrypoint."
+    set -o pipefail
+    if ! bash "$source_updater" --scripts 2>&1 | tee -a "$SMPLOS_UPDATE_LOG_FILE"; then
+        bootstrap_fail "Updater bootstrap failed."
+    fi
+    fresh=/usr/local/bin/smplos-update
+    if [[ ! -x "$fresh" ]]; then
+        bootstrap_fail "Updater bootstrap did not install $fresh."
+    fi
+    after=$(sha256sum "$fresh") || bootstrap_fail "Cannot verify refreshed updater."
+fi
+
+if ! SMPLOS_PATH="$SMPLOS_PATH" python3 "$source_checker" --mode bootstrap \
+    --output "$SMPLOS_UPDATE_LOG_FILE.bootstrap.json" 2>&1 | tee -a "$SMPLOS_UPDATE_LOG_FILE"; then
+    bootstrap_fail "Updater commands/helpers do not match the fetched source. No package upgrade was started."
+fi
+if [[ "${SMPLOS_UPDATER_REFRESHED:-0}" != 1 ]]; then
+    export SMPLOS_UPDATER_REFRESHED=1
+    if [[ "${before%% *}" != "${after%% *}" ]]; then
+        # The inherited lock belongs to the same open file description.
+        reexec_args=(--mode "$UPDATE_MODE")
+        [[ $BOOTSTRAP_ONLY -eq 0 ]] || reexec_args+=(--bootstrap-only)
+        exec bash "$fresh" "${reexec_args[@]}"
+    fi
+fi
+if ! repair_update_state 2>&1 | tee -a "$SMPLOS_UPDATE_LOG_FILE"; then
+    bootstrap_fail "Updater-state ownership could not be restored. No package upgrade was started."
+fi
+if [[ $BOOTSTRAP_ONLY -eq 1 ]]; then
+    echo "Updater enrollment verified. No host packages, native apps or desktop configs were updated." |
+        tee -a "$SMPLOS_UPDATE_LOG_FILE"
+    echo "Bootstrap report: $SMPLOS_UPDATE_LOG_FILE.bootstrap.json"
+    echo "When ready, run smplos-update --mode full as this desktop user."
+    exit 0
+fi
+check_reboot_before_update
+
+UPDATE_SCRIPT=$(mktemp /tmp/smplos-update.XXXXXX.sh) || bootstrap_fail "Cannot prepare updater."
 
 # Write mode into the script (unquoted heredoc for variable substitution)
-cat > "$UPDATE_SCRIPT" << PREAMBLE
+cat > "$UPDATE_SCRIPT" << PREAMBLE || bootstrap_fail "Cannot write update preamble."
 #!/bin/bash
 UPDATE_MODE="$UPDATE_MODE"
 PREAMBLE
+declare -f check_update_power stop_sudo_keepalive release_update_lock smplos_privileged pkexec >> "$UPDATE_SCRIPT" || bootstrap_fail "Cannot write update helpers."
 
 # Append the body (single-quoted: no substitution; uses UPDATE_MODE set above)
-cat >> "$UPDATE_SCRIPT" << 'EOF'
+cat >> "$UPDATE_SCRIPT" << 'EOF' || bootstrap_fail "Cannot write updater body."
 set -o pipefail
 UPDATE_FAILED=0
+CORE_VERIFIED=0
+OPTIONAL_WARNINGS=()
 # Set only when this run's system upgrade completed; gates the bundle.
 SYSTEM_UPGRADED=0
+unset SMPLOS_UPDATE_PIN_IGNORE SMPLOS_UPDATE_PACMAN
+PIN_PACMAN=""
+SMPLOS_UPDATE_SUDO=sudo
 
-# pkexec sanitizes PATH to a hardcoded minimal set that does NOT include
-# /usr/local/bin — but every smplOS management script (smplos-os-update,
-# smplos-update-apps, smplos-migrate, heal-paru, smplos-check-shadows, …)
-# lives there. Without this line, `command -v smplos-os-update` returns
-# nothing under pkexec and steps 1 and 3 silently no-op, which is exactly
-# the "Update OS button appears to run but nothing gets updated" bug.
+# Prefer canonical scripts over historical user-local shadow copies.
 export PATH="/usr/local/sbin:/usr/local/bin:$PATH"
 
 SMPLOS_PATH="${SMPLOS_PATH:-$HOME/.local/share/smplos}"
@@ -147,7 +459,7 @@ DEFAULT_CRITICAL_PACKAGES=(
     xf86-video-amdgpu xf86-video-intel xf86-video-nouveau
     amd-ucode intel-ucode
     grub mkinitcpio mkinitcpio-busybox
-    hyprland eww xdg-desktop-portal xdg-desktop-portal-hyprland
+    hyprland xdg-desktop-portal xdg-desktop-portal-hyprland
     hyprpaper hypridle hyprlock hyprsunset hyprpicker
 )
 
@@ -156,11 +468,127 @@ CRITICAL_PACKAGES=()
 CRITICAL_IGNORE=""
 APPS_MODE_IGNORE=""
 HYPRLAND_SERIES=""
+STACK_PIN_IGNORE=""
+PINS_READY=0
 NETWORK_OK=1
+CURRENT_STAGE=starting
+FINISHED=0
+UPDATE_LOCK_RELEASED=0
+
+record_update_state() {
+    local status="$1" destination="${2:-$STATE_DIR/status}" temporary
+    temporary=$(mktemp "${destination}.XXXXXX") || return 1
+    {
+        printf 'status=%s\nstage=%s\nlog=%s\nmode=%s\ncore_verified=%s\noptional_phase_warnings=%s\n' \
+            "$status" "$CURRENT_STAGE" "$LOG_FILE" "$UPDATE_MODE" "$CORE_VERIFIED" "${#OPTIONAL_WARNINGS[@]}"
+        if [[ $# -eq 2 ]]; then
+            printf 'protocol=1\nlock_released=%s\n' "$UPDATE_LOCK_RELEASED"
+        fi
+    } > "$temporary" &&
+        sync -f "$temporary" &&
+        mv -f -- "$temporary" "$destination" &&
+        sync -f "$(dirname -- "$destination")"
+}
+
+update_stage() {
+    CURRENT_STAGE="$1"
+    record_update_state running || { echo "ERROR: cannot persist update progress" >&2; exit 1; }
+}
+
+finish_update() {
+    local status=$?
+    if [[ $FINISHED -eq 0 ]]; then
+        record_update_state interrupted || echo "ERROR: cannot record interrupted update" >&2
+    fi
+    stop_sudo_keepalive
+    [[ -z "$PIN_PACMAN" ]] || rm -f -- "$PIN_PACMAN"
+    [[ "$SMPLOS_UPDATE_SUDO" == sudo ]] || rm -f -- "$SMPLOS_UPDATE_SUDO"
+    rm -f -- "$0"
+    release_update_lock || return 1
+    if [[ $FINISHED -eq 0 ]]; then
+        record_update_state interrupted "$LOG_FILE.result" ||
+            echo "ERROR: cannot publish interrupted update result" >&2
+        echo "Update stopped during $CURRENT_STAGE. Log: $LOG_FILE" >&2
+        [[ $CORE_VERIFIED -ne 1 ]] || echo "Core update was verified before optional work was interrupted." >&2
+        [[ ! -t 0 ]] || read -r -p "Update stopped. Press Enter to close. " _
+    fi
+    return "$status"
+}
+
+# Privileged operations keep the desktop-user coordinator and chosen authentication.
+sudo() {
+    while [[ "${1:-}" == -k || "${1:-}" == -n ]]; do shift; done
+    if [[ "${1:-}" == pacman && -n "${SMPLOS_UPDATE_PACMAN:-}" ]]; then
+        shift
+        if [[ "${SKIP_AUTOSNAP:-}" == 1 ]]; then
+            smplos_privileged /usr/bin/env SKIP_AUTOSNAP=1 "$SMPLOS_UPDATE_PACMAN" "$@"
+        else
+            smplos_privileged "$SMPLOS_UPDATE_PACMAN" "$@"
+        fi
+    elif [[ "${1:-}" == pacman && "${SKIP_AUTOSNAP:-}" == 1 ]]; then
+        shift
+        smplos_privileged /usr/bin/env SKIP_AUTOSNAP=1 pacman "$@"
+    else
+        smplos_privileged "$@"
+    fi
+}
+export -f sudo pkexec smplos_privileged
+export SMPLOS_SUDO_READY=1
 
 csv_join() {
     local IFS=,
     echo "$*"
+}
+
+optional_warning() {
+    OPTIONAL_WARNINGS+=("$*")
+    echo "  WARNING (optional): $*"
+}
+
+run_optional() {
+    local label="$1"
+    shift
+    if "$@"; then
+        return 0
+    else
+        local status=$?
+        optional_warning "$label failed (exit $status); pending for retry. See $LOG_FILE."
+    fi
+}
+
+deploy_boot_splash() {
+    local src="$SMPLOS_PATH/repo/src/shared/configs/smplos/branding/plymouth"
+    local dst=/usr/share/plymouth/themes/smplos
+    [[ -d "$src" && -d "$dst" ]] || return 0
+    diff -rq "$src" "$dst" >/dev/null 2>&1 && return 0
+    echo "  Updating boot splash theme..."
+    sudo cp -rf "$src/." "$dst/" || return 1
+    sudo mkinitcpio -P || return 1
+    mark_reboot_pending
+}
+
+update_flatpak_scope() {
+    local scope="$1" attempt transcript status
+    local flatpak_command=(flatpak "--$scope")
+    [[ "$scope" != system ]] || flatpak_command=(sudo "${flatpak_command[@]}")
+    for attempt in 1 2; do
+        transcript="$LOG_FILE.flatpak-$scope-$attempt.log"
+        LC_ALL=C "${flatpak_command[@]}" update -y --noninteractive 2>&1 | tee "$transcript" || return 1
+        if grep -qF 'Warning: Treating remote fetch error as non-fatal since ' "$transcript"; then
+            :
+        else
+            status=$?
+            [[ $status -eq 1 ]] || return "$status"
+            return 0
+        fi
+        if [[ $attempt -eq 2 ]]; then
+            echo "ERROR: $scope Flatpak refs remain unavailable; some installed versions were retained. See $transcript." >&2
+            return 1
+        fi
+        check_update_power || return 1
+        echo "  Refreshing $scope Flatpak remote metadata before one retry..."
+        LC_ALL=C "${flatpak_command[@]}" remote-ls --columns=ref >/dev/null || return 1
+    done
 }
 
 load_critical_packages() {
@@ -221,54 +649,100 @@ mark_reboot_pending() {
     return 0
 }
 
-# Upgrade the whole system in ONE transaction. While Arch ships the Hyprland
-# series smplOS validated, the stack moves with everything else: holding
-# hyprland back while its libraries move is a partial upgrade that fails
-# ("installing aquamarine breaks dependency ... required by hyprland"), and
-# installing it separately later can pair it with older system libraries than
-# it was built against (Hyprland then cannot start). A newer series stays
-# held back until smplOS validates it by raising HYPRLAND_SERIES.
+# Let pacman resolve the remaining upgrade without replacing the protected stack.
+prepare_pin_guard() {
+    local plan="$1"
+    STACK_PIN_IGNORE=$(python3 - "$plan" <<'PY'
+import json, re, sys
+with open(sys.argv[1]) as stream:
+    report = json.load(stream)
+pins = report["pin_plan"]["pins"]
+if report["errors"] or not all(re.fullmatch(r"[a-zA-Z0-9@._+-]+", name) for name in pins):
+    sys.exit("ERROR: invalid protected-stack plan")
+print(",".join(sorted(pins)))
+PY
+    ) || return 1
+    [[ -z "${PIN_PACMAN:-}" ]] || rm -f -- "$PIN_PACMAN"
+    PIN_PACMAN=$(mktemp "$STATE_DIR/pacman.XXXXXX") || return 1
+    printf '#!/bin/bash\nexport SMPLOS_UPDATE_PIN_IGNORE=%q\nexport SMPLOS_UPDATE_PIN_PLAN=%q\nexec %q "$@"\n' \
+        "$STACK_PIN_IGNORE" "$plan" /usr/local/bin/smplos-pacman > "$PIN_PACMAN" &&
+        chmod 755 "$PIN_PACMAN" || return 1
+    export SMPLOS_UPDATE_PIN_IGNORE="$STACK_PIN_IGNORE"
+    export SMPLOS_UPDATE_PACMAN="$PIN_PACMAN"
+}
+
+prepare_user_pin_guard() {
+    smplos-update-check --user-pins --output "$LOG_FILE.user-pins.json" &&
+        prepare_pin_guard "$LOG_FILE.user-pins.json"
+}
+
 system_upgrade() {
-    local available before held=0
+    local before
     if ! sudo pacman -Sy --noconfirm; then
         echo "  WARNING: could not refresh package databases (check internet/mirrors)"
         UPDATE_FAILED=1
         return 0
     fi
-    # pacman translates field labels; read them in the C locale.
-    available=$(LC_ALL=C pacman -Si hyprland 2>/dev/null | awk '/^Version/ {print $3; exit}')
-    if [[ -z "$HYPRLAND_SERIES" || -z "$available" ]]; then
-        # Without a known series or version, keep the previous behaviour.
-        held=1
-        echo "  Holding Hyprland: could not compare its version with the supported series."
-    elif [[ "$available" != "$HYPRLAND_SERIES".* ]]; then
-        held=1
-        echo "  Holding Hyprland $available: smplOS supports the $HYPRLAND_SERIES series."
+    if ! prepare_user_pin_guard; then
+        echo "  ERROR: cannot protect refreshed package/group holds before package retirement."
+        UPDATE_FAILED=1
+        return 0
     fi
+    # A retired helper's pinned libalpm dependency must not block the base upgrade.
+    local package retired=()
+    for package in paru paru-bin paru-git; do
+        if [[ ",$STACK_PIN_IGNORE," != *",$package,"* ]] && pacman -Qq "$package" >/dev/null 2>&1; then
+            retired+=("$package")
+        fi
+    done
+    if [[ ${#retired[@]} -gt 0 ]]; then
+        echo "  Retiring Paru before the libalpm upgrade; dependencies and user caches are preserved."
+        if ! sudo pacman -R --noconfirm "${retired[@]}"; then
+            echo "  ERROR: cannot retire Paru safely; system upgrade stopped."
+            UPDATE_FAILED=1
+            return 0
+        fi
+    fi
+    if ! smplos-update-check --plan-pins --output "$LOG_FILE.pins.json"; then
+        echo "  ERROR: no dependency-consistent update could be planned; nothing will be forced."
+        UPDATE_FAILED=1
+        return 0
+    fi
+    if ! prepare_pin_guard "$LOG_FILE.pins.json"; then
+        echo "  ERROR: cannot read the protected-stack plan."
+        UPDATE_FAILED=1
+        return 0
+    fi
+    PINS_READY=1
+    CRITICAL_IGNORE="$STACK_PIN_IGNORE"
     before=$(stack_versions)
-    if [[ $held -eq 0 ]] && sudo pacman -Su --noconfirm; then
-        SYSTEM_UPGRADED=1
+    local conflict_args=()
+    if pacman -Qq qemu-block-gluster >/dev/null 2>&1; then
+        # Accept the official replacement conflict inside the full transaction.
+        conflict_args=(--ask 4)
+    fi
+    [[ -z "$STACK_PIN_IGNORE" ]] || conflict_args+=(--ignore "$STACK_PIN_IGNORE")
+    if sudo pacman --smplos-base-transaction -Su --noconfirm "${conflict_args[@]}"; then
         refresh_bundle_snapshot
-    elif [[ $held -eq 1 ]] && sudo pacman -Su --noconfirm --ignore "$CRITICAL_IGNORE"; then
         SYSTEM_UPGRADED=1
-        refresh_bundle_snapshot
     else
         echo "  WARNING: system update failed"
-        if [[ $held -eq 1 ]]; then
-            echo "  Other packages already need Hyprland $available, which smplOS has not"
-            echo "  validated yet. System updates resume once an smplOS update supports it."
-        fi
         UPDATE_FAILED=1
     fi
     if [[ "$(stack_versions)" != "$before" ]]; then
         mark_reboot_pending
-        echo "  Hyprland, the kernel or the graphics driver changed — reboot when convenient."
+        echo "  Hyprland, the kernel or the graphics driver changed — REBOOT NOW after this update finishes."
+        echo "  The running session can crash until you do (driver/library mismatch)."
     fi
 }
 
 critical_bundle_prompt_and_apply() {
     [[ "$UPDATE_MODE" == "full" ]] || return 0
     [[ -f "$CRITICAL_BUNDLE_FILE" ]] || return 0
+    if ! check_update_power; then
+        UPDATE_FAILED=1
+        return 0
+    fi
     if [[ "$NETWORK_OK" -eq 0 ]]; then
         echo "── Critical bundle ──"
         echo "  Skipped: no internet connection"
@@ -280,6 +754,7 @@ critical_bundle_prompt_and_apply() {
     source "$CRITICAL_BUNDLE_FILE" 2>/dev/null || {
         echo "── Critical bundle ──"
         echo "  WARNING: could not parse critical-bundle.conf"
+        UPDATE_FAILED=1
         echo
         return 0
     }
@@ -323,6 +798,16 @@ critical_bundle_prompt_and_apply() {
     for optional in "${optional_packages[@]}"; do
         [[ "$(pacman -Qq "$optional" 2>/dev/null)" == "$optional" ]] && bundle_packages+=("$optional")
     done
+    local eligible=() spec
+    for spec in "${bundle_packages[@]}"; do
+        if [[ ",$STACK_PIN_IGNORE," == *",${spec%%=*},"* ]]; then
+            echo "  Retaining protected baseline package: ${spec%%=*}"
+        else
+            eligible+=("$spec")
+        fi
+    done
+    bundle_packages=("${eligible[@]}")
+    [[ ${#bundle_packages[@]} -gt 0 ]] || return 0
 
     echo "── Critical bundle ──"
     echo "  Applying $bundle_id: $bundle_desc"
@@ -342,6 +827,7 @@ critical_bundle_prompt_and_apply() {
         fi
     else
         echo "  WARNING: critical bundle install failed (safe to retry)"
+        UPDATE_FAILED=1
     fi
     echo
 }
@@ -382,49 +868,63 @@ detect_network() {
 prepare_pacman_transaction() {
     [[ "$NETWORK_OK" -eq 1 ]] || return 0
 
-    if ! pacman -Qq qemu-block-gluster >/dev/null 2>&1; then
-        return 0
-    fi
-
-    echo "── Pacman preflight ──"
-    if ! sudo pacman -Sy --noconfirm >/dev/null 2>&1; then
-        echo "  WARNING: could not refresh package database for preflight"
-        echo
-        return 0
-    fi
-
-    if ! pacman -Si qemu-common 2>/dev/null | grep -qE '^Conflicts With.*qemu-block-gluster'; then
-        echo "  qemu-block-gluster installed, but current qemu-common does not conflict"
-        echo
-        return 0
-    fi
-
-    echo "  Removing obsolete qemu-block-gluster update blocker"
-    if pacman -Qq qemu-full >/dev/null 2>&1; then
-        echo "  Temporarily removing old qemu-full meta-package"
-        if sudo pacman -R --noconfirm qemu-full qemu-block-gluster; then
-            sudo pacman -S --needed --noconfirm qemu-full \
-                && echo "  Restored qemu-full meta-package without qemu-block-gluster" \
-                || echo "  WARNING: qemu-full restore failed; concrete QEMU packages remain installed"
-        else
-            echo "  WARNING: could not remove qemu-full/qemu-block-gluster"
+    # A fresh install ships no sync databases; the hold inventory needs them.
+    if [[ ! -s /var/lib/pacman/sync/core.db ]]; then
+        echo "  Package databases are missing (fresh install); refreshing them first."
+        if ! sudo pacman -Sy --noconfirm; then
+            echo "  ERROR: could not download package databases (check internet/mirrors)."
+            return 1
         fi
-    elif ! sudo pacman -R --noconfirm qemu-block-gluster; then
-        echo "  WARNING: could not remove qemu-block-gluster"
     fi
-    echo
-}
 
-# Note: We're already running as root (elevated via pkexec),
-# so sudo calls are just for safety/compatibility. No password needed.
+    if ! prepare_user_pin_guard; then
+        echo "  ERROR: cannot protect configured package/group holds before package cleanup."
+        return 1
+    fi
+    local migration status
+    for migration in 20260805-100060-remove-dropped-lib32-gstreamer.sh; do
+        bash "$SMPLOS_PATH/repo/migrations/$migration"
+        status=$?
+        if [[ $status -eq 75 ]]; then
+            echo "  Package cleanup deferred; the native solver must retain dependency consistency."
+        elif [[ $status -ne 0 ]]; then
+            echo "  ERROR: package preflight failed: $migration"
+            UPDATE_FAILED=1
+            return 1
+        fi
+    done
+
+    return 0
+}
 
 # Log all output to file for debugging
 LOG_DIR="$HOME/.local/state/smplos/update"
-LOG_FILE="$LOG_DIR/update-$(date +%Y%m%d-%H%M%S).log"
+LOG_FILE="$SMPLOS_UPDATE_LOG_FILE"
 mkdir -p "$LOG_DIR"
 
 # Create a simple wrapper that tees to both terminal and log
 {
+    trap finish_update EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    if [[ "${SMPLOS_UPDATE_AUTH:-sudo}" == polkit ]]; then
+        SMPLOS_UPDATE_SUDO=$(mktemp "$STATE_DIR/privileged.XXXXXX") || exit 1
+        {
+            echo '#!/bin/bash'
+            declare -f smplos_privileged sudo
+            echo 'sudo "$@"'
+        } > "$SMPLOS_UPDATE_SUDO" || exit 1
+        chmod 700 "$SMPLOS_UPDATE_SUDO" || exit 1
+        export SMPLOS_UPDATE_SUDO
+    fi
+    sudo rm -f /etc/sudoers.d/99-smplos-update-transient || exit 1
+    sudo rm -f /etc/pacman.d/hooks/90-rebuild-paru.hook || exit 1
+    if [[ -f "$STATE_DIR/status" ]] && grep -q '^status=\(running\|interrupted\)$' "$STATE_DIR/status"; then
+        echo "WARNING: the previous update was interrupted. Previous progress:"
+        cat "$STATE_DIR/status"
+    fi
+    update_stage preflight
     echo "════════════════════════════════════════"
     echo "  smplOS System Update"
     echo "  $(date)"
@@ -433,6 +933,12 @@ mkdir -p "$LOG_DIR"
 
 load_critical_packages
 detect_network
+if ! check_update_power; then exit 1; fi
+if ! command -v smplos-update-check >/dev/null; then
+    echo "ERROR: update verification tool was not installed by the bootstrap."
+    exit 1
+fi
+smplos-update-check --snapshot --output "$LOG_FILE.before.json" || exit 1
 warn_if_critical_stack_drifted
 if [[ "$UPDATE_MODE" == "apps" ]]; then
     echo "══════════════════════════════════════"
@@ -442,7 +948,7 @@ if [[ "$UPDATE_MODE" == "apps" ]]; then
 else
     echo "══════════════════════════════════════"
     echo "  smplOS Full System Update"
-    echo "  (critical stack via explicit bundle)"
+    echo "  (complete base upgrade, then desktop and apps)"
     echo "══════════════════════════════════════"
 fi
 if [[ "$NETWORK_OK" -eq 0 ]]; then
@@ -451,7 +957,7 @@ if [[ "$NETWORK_OK" -eq 0 ]]; then
 fi
 echo
 
-# ── Step 1: smplOS system files (git pull + sync scripts + migrations) ───────
+# ── Step 1: smplOS system files (bootstrap already completed) ──────────────
 # Only in full mode — these aren't "app" updates.
 # Always print the section header BEFORE the guard so a silent skip is
 # impossible to hide. Every failure mode has an audit trail in the log.
@@ -462,112 +968,196 @@ elif ! command -v smplos-os-update &>/dev/null; then
     echo "  WARNING: smplos-os-update not found in PATH (\$PATH=$PATH)"
     UPDATE_FAILED=1
 else
-    smplos-os-update 2>&1 || { echo "  WARNING: smplos-os-update failed (exit $?)"; UPDATE_FAILED=1; }
-    # Reload the critical-packages list AFTER smplos-os-update has git-pulled
-    # the repo. Otherwise the ignore list handed to pacman -Syu below is the
-    # STALE one from before the pull — meaning a policy change (e.g. removing
-    # linux-lts from ignore) doesn't take effect until the SECOND click. This
-    # was the whole reason customer machines never rolled forward hyprland.
+    echo "  Updater scripts refreshed; desktop deployment follows the system upgrade."
     load_critical_packages
 fi
 echo
 
 # ── Step 2: Official repos ───────────────────────────────────────────────────
-prepare_pacman_transaction
+update_stage system-packages
 if [[ "$UPDATE_MODE" == "apps" ]]; then
-    echo "── Pacman (apps only) ──"
-    if [[ "$NETWORK_OK" -eq 0 ]]; then
-        echo "  Skipped: no internet connection"
-    elif ! sudo pacman -Syu --noconfirm --ignore "$APPS_MODE_IGNORE"; then
-        echo "  WARNING: pacman update failed (check internet/mirrors)"
-    fi
+    echo "  Host packages are updated only by Update OS; no partial pacman upgrade."
 else
     echo "── Pacman ──"
     if [[ "$NETWORK_OK" -eq 0 ]]; then
         echo "  Skipped: no internet connection"
-    else
+        UPDATE_FAILED=1
+    elif check_update_power && prepare_pacman_transaction; then
         system_upgrade
+    else
+        UPDATE_FAILED=1
     fi
 fi
 echo
+
+update_stage core-aur
+AUR_POLICY_READY=0
+CORE_AUR_PACKAGES=""
+OPTIONAL_AUR_PACKAGES=""
+if [[ "$UPDATE_MODE" == full && $SYSTEM_UPGRADED -eq 1 ]] && check_update_power; then
+    if ! SMPLOS_SYSTEM_UPGRADED=1 bash "$SMPLOS_PATH/repo/migrations/20261018-000000-remove-orphaned-lib32-mpg123.sh"; then
+        echo "  ERROR: retired dependency cleanup failed."
+        UPDATE_FAILED=1
+    fi
+    critical_bundle_prompt_and_apply
+    echo "── Prebuilt-only foreign package policy ──"
+    if smplos-update-check --classify-aur --output "$LOG_FILE.aur.json"; then
+        if policy_lines=$(python3 - "$LOG_FILE.aur.json" "$LOG_FILE.pins.json" <<'PY'
+import json, re, sys
+with open(sys.argv[1]) as stream:
+    report = json.load(stream)
+with open(sys.argv[2]) as stream:
+    plan = json.load(stream)
+if report["errors"]:
+    sys.exit("ERROR: AUR priority inventory contains errors")
+if plan.get("errors") or not isinstance(plan.get("pin_plan", {}).get("pins"), dict):
+    sys.exit("ERROR: missing dependency pin plan")
+planned = plan.get("aur_policy", {}).get("required")
+if planned is None:
+    sys.exit("ERROR: pin plan does not contain the foreign-package closure")
+if sorted(report["aur_policy"]["required"]) != sorted(planned):
+    sys.exit("ERROR: foreign-package closure changed after package planning; update is not coherent")
+missing_pins = set(planned) - set(plan["pin_plan"]["pins"])
+if missing_pins:
+    sys.exit("ERROR: required foreign provider was not retained: " + ", ".join(sorted(missing_pins)))
+for group in ("required", "optional"):
+    packages = report["aur_policy"][group]
+    if not isinstance(packages, list) or not all(
+            isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9@._+:-]+", name) for name in packages):
+        sys.exit("ERROR: malformed AUR priority inventory")
+    print(group + "=" + ",".join(packages))
+PY
+        ); then
+            while IFS='=' read -r group packages; do
+                case "$group" in
+                    required) CORE_AUR_PACKAGES="$packages" ;;
+                    optional) OPTIONAL_AUR_PACKAGES="$packages" ;;
+                esac
+            done <<< "$policy_lines"
+            AUR_POLICY_READY=1
+        else
+            echo "  ERROR: cannot read required/optional AUR package policy."
+            UPDATE_FAILED=1
+        fi
+    else
+        echo "  ERROR: foreign dependency classification failed."
+        UPDATE_FAILED=1
+    fi
+    if [[ $AUR_POLICY_READY -eq 1 ]]; then
+        if [[ -n "$CORE_AUR_PACKAGES" ]]; then
+            echo "  Required foreign packages were retained with their installed dependency closure:"
+            IFS=, read -r -a deferred_core_aur <<< "$CORE_AUR_PACKAGES"
+            printf '    - %s\n' "${deferred_core_aur[@]}"
+            echo "  No verified prebuilt package was supplied; automatic on-device AUR builds are disabled."
+        fi
+        if [[ -n "$OPTIONAL_AUR_PACKAGES" ]]; then
+            echo "  WARNING (deferred): foreign application packages are explicit prebuilt-only: $OPTIONAL_AUR_PACKAGES"
+        fi
+    fi
+fi
 
 # ── Step 4: Forked smplOS apps (GitHub releases) ────────────────────────────
 # Always print the header BEFORE the guard: a silent skip here was the bug
 # where Update OS would appear to succeed but never actually fetch new
 # settings/app-center/etc. binaries from GitHub.
 echo "── smplOS Apps ──"
-if [[ "$NETWORK_OK" -eq 0 ]]; then
+update_stage native-apps
+if [[ "$UPDATE_MODE" == full && $SYSTEM_UPGRADED -ne 1 ]]; then
+    echo "  Skipped: incomplete system upgrade"
+    UPDATE_FAILED=1
+elif [[ "$NETWORK_OK" -eq 0 ]]; then
     echo "  Skipped: no internet connection"
+    UPDATE_FAILED=1
+elif ! check_update_power; then
+    UPDATE_FAILED=1
+elif [[ "$UPDATE_MODE" == full && $AUR_POLICY_READY -ne 1 ]]; then
+    echo "  Skipped: required foreign-package closure is not coherent"
     UPDATE_FAILED=1
 elif ! command -v smplos-update-apps &>/dev/null; then
     echo "  WARNING: smplos-update-apps not found in PATH (\$PATH=$PATH)"
     UPDATE_FAILED=1
 else
-    # Signal to smplos-update-apps that sudo credentials are already primed
-    # (we're root via pkexec) so it doesn't try `sudo -v` against a pkexec
-    # environment where cached credentials may not carry over.
-    SMPLOS_SUDO_READY=1 smplos-update-apps 2>&1 \
+    # Reuse the same user's tty credential context.
+    SMPLOS_SUDO_READY=1 smplos-update-apps --group core --report "$LOG_FILE.apps.json" 2>&1 \
         || { echo "  WARNING: smplos-update-apps failed (exit $?)"; UPDATE_FAILED=1; }
 fi
 echo
 
-# ── Step 5: AUR packages (paru) — auto-heal if libalpm was bumped ────────────
-paru_ok() { paru --version &>/dev/null 2>&1; }
-if command -v paru &>/dev/null && ! paru_ok; then
-    echo "── Healing paru (libalpm mismatch) ──"
-    heal-paru || echo "WARNING: paru heal failed, AUR updates skipped"
-    echo
-fi
-if paru_ok; then
-    # Run paru at background CPU/IO priority so AUR compilation (e.g. webkit2gtk,
-    # edk2) never starves Hyprland and causes input event drops / apparent
-    # keybinding failures. nice -n 10 keeps compile threads below interactive
-    # priority; ionice -c 3 (idle) ensures disk I/O doesn't block the compositor.
-    _paru_run() {
-        if command -v ionice &>/dev/null; then
-            nice -n 10 ionice -c 3 paru "$@"
-        else
-            nice -n 10 paru "$@"
-        fi
+update_stage desktop
+if [[ "$UPDATE_MODE" == full && $SYSTEM_UPGRADED -eq 1 &&
+      $AUR_POLICY_READY -eq 1 ]] && check_update_power; then
+    export SMPLOS_SYSTEM_UPGRADED=1 SMPLOS_UPDATE_APP_OWNER=1
+    smplos-os-update --deploy --core 2>&1 || {
+        echo "  ERROR: smplos-os-update failed (exit $?)"
+        UPDATE_FAILED=1
     }
-    if [[ "$UPDATE_MODE" == "apps" ]]; then
-        echo "── AUR (apps only, background priority) ──"
-        if [[ "$NETWORK_OK" -eq 0 ]]; then
-            echo "  Skipped: no internet connection"
-        elif ! _paru_run -Sua --noconfirm --sudoloop --ignore "$APPS_MODE_IGNORE"; then
-            echo "  WARNING: AUR update failed (check internet/mirrors)"
-        fi
-    else
-        echo "── AUR (excluding critical stack, background priority) ──"
-        if [[ "$NETWORK_OK" -eq 0 ]]; then
-            echo "  Skipped: no internet connection"
-        elif ! _paru_run -Sua --noconfirm --sudoloop --ignore "$CRITICAL_IGNORE"; then
-            echo "  WARNING: AUR update failed (check internet/mirrors)"
-        fi
+elif [[ "$UPDATE_MODE" == full ]]; then
+    echo "  Desktop deployment skipped: the base upgrade and external power are required."
+    UPDATE_FAILED=1
+fi
+
+update_stage core-verification
+pin_check_args=()
+[[ $PINS_READY -eq 0 ]] || pin_check_args=(--pins-report "$LOG_FILE.pins.json")
+if smplos-update-check --core-only --before "$LOG_FILE.before.json" \
+    --output "$LOG_FILE.core.json" --apps-report "$LOG_FILE.apps.json" --mode "$UPDATE_MODE" "${pin_check_args[@]}"; then
+    if [[ $UPDATE_FAILED -eq 0 ]]; then
+        CORE_VERIFIED=1
+        update_stage core-verified
+        echo "  Core update verified: packages, native apps and essential configs."
     fi
+else
+    echo "  ERROR: core verification failed; optional work will not start."
+    UPDATE_FAILED=1
+fi
+
+# ── Step 5: Optional applications and integrations ────────────────────────
+update_stage optional-apps
+if [[ $CORE_VERIFIED -eq 1 ]] && check_update_power; then
+    echo "── Optional apps and configurations ──"
+    if [[ "$UPDATE_MODE" == full ]]; then
+        run_optional "App configurations/migrations" smplos-os-update --optional
+        run_optional "Boot splash" deploy_boot_splash
+    fi
+else
+    optional_warning "Optional apps/configurations deferred: verified core update and external power are required."
+fi
+
+update_stage aur
+if [[ "$UPDATE_MODE" == full && $CORE_VERIFIED -eq 1 && $AUR_POLICY_READY -eq 1 ]]; then
+    echo "── Explicit prebuilt packages only ──"
+    if [[ -n "$OPTIONAL_AUR_PACKAGES" ]]; then
+        echo "  Optional AUR updates require an explicit verified package delivery; no packages were built here."
+    else
+        echo "  No foreign packages need attention."
+    fi
+fi
+
+# ── Step 6: Sandboxed apps ─────────────────────────────────────────────────
+update_stage flatpak
+if [[ $CORE_VERIFIED -eq 1 ]] && command -v flatpak &>/dev/null; then
+    echo "── Flatpak ──"
+    for scope in user system; do
+        if ! installed=$(flatpak list "--$scope" --columns=ref); then
+            optional_warning "Cannot inventory $scope Flatpak apps/runtimes."
+            continue
+        fi
+        [[ -n "$installed" ]] || continue
+        echo "  Updating $scope apps and runtimes..."
+        if [[ "$NETWORK_OK" -eq 0 ]]; then
+            optional_warning "$scope Flatpak updates deferred: no internet connection."
+        elif ! check_update_power; then
+            optional_warning "$scope Flatpak updates deferred: external power is required."
+        else
+            run_optional "$scope Flatpak update" update_flatpak_scope "$scope"
+        fi
+    done
     echo
 fi
-
-# ── Step 6: Flatpak (always safe — sandboxed, no kernel interaction) ─────────
-if command -v flatpak &>/dev/null; then
-    installed=$(flatpak list --app 2>/dev/null | wc -l)
-    if [[ "$installed" -gt 0 ]]; then
-        echo "── Flatpak ──"
-        if [[ "$NETWORK_OK" -eq 0 ]]; then
-            echo "  Skipped: no internet connection"
-        elif ! flatpak update -y --noninteractive; then
-            echo "  WARNING: flatpak update failed (check internet/remotes)"
-        fi
-        echo
-    fi
-fi
-
-# ── Step 6: Critical bundle (explicit opt-in) ───────────────────────────────
-critical_bundle_prompt_and_apply
 
 # ── Final Hyprland reload ─────────────────────────────────────────────────────
 # Reload config after all compilation is done so any state lost during heavy
-# CPU load (e.g. paru building webkit2gtk) is cleanly restored.
+# CPU load (e.g. Yay building webkit2gtk) is cleanly restored.
 # pkexec strips HYPRLAND_INSTANCE_SIGNATURE, so we probe the invoker's
 # environment (via SMPLOS_INVOKER_UID) to find the running instance instead of
 # relying on our own env — otherwise this step silently skips every time.
@@ -577,6 +1167,7 @@ critical_bundle_prompt_and_apply
 # inline: smplos-update is the elevation entry point for the whole update, and
 # giving it a hard dependency on a file that a not-yet-updated machine may not
 # have on disk would be a worse failure mode than the duplication.
+update_stage verification
 echo "── Reloading Hyprland ──"
 if ! command -v hyprctl &>/dev/null; then
     echo "  Skipped: hyprctl not installed"
@@ -592,18 +1183,68 @@ else
     if [[ -z "$_his" ]]; then
         echo "  Skipped: no running Hyprland instance"
     else
-        HYPRLAND_INSTANCE_SIGNATURE="$_his" \
+        if HYPRLAND_INSTANCE_SIGNATURE="$_his" \
         XDG_RUNTIME_DIR="/run/user/${SMPLOS_INVOKER_UID:-$UID}" \
-        hyprctl reload 2>/dev/null \
-            && echo "  Config reloaded" \
-            || echo "  Reload failed (safe to ignore)"
+        hyprctl reload; then
+            echo "  Config reloaded"
+        else
+            echo "  ERROR: Hyprland reload failed"
+            UPDATE_FAILED=1
+        fi
     fi
     unset _his _runtime
 fi
 echo
 
+check_args=(--before "$LOG_FILE.before.json" --output "$LOG_FILE.after.json"
+    --apps-report "$LOG_FILE.apps.json"
+    --mode "$UPDATE_MODE" "${pin_check_args[@]}")
+for warning in "${OPTIONAL_WARNINGS[@]}"; do check_args+=(--optional-warning "$warning"); done
+[[ $UPDATE_FAILED -eq 0 ]] || check_args+=(--required-error "A required update operation failed; see $LOG_FILE")
+AUDIT_WARNINGS=0
+if smplos-update-check "${check_args[@]}"; then
+    :
+else
+    check_status=$?
+    if [[ $check_status -eq 2 ]]; then
+        AUDIT_WARNINGS=1
+    else
+        UPDATE_FAILED=1
+    fi
+fi
+if [[ "$UPDATE_MODE" == full && $UPDATE_FAILED -eq 0 ]]; then
+    smplos-os-update --finalize || UPDATE_FAILED=1
+fi
+CURRENT_STAGE=finished
+if [[ $UPDATE_FAILED -eq 0 ]]; then
+    completion=complete
+    if [[ ${#OPTIONAL_WARNINGS[@]} -gt 0 || $AUDIT_WARNINGS -eq 1 ]]; then
+        completion=complete-with-warnings
+    fi
+    if ! record_update_state "$completion"; then
+        echo "ERROR: could not record update completion" >&2
+        UPDATE_FAILED=1
+        completion=failed
+    fi
+else
+    completion=failed
+    record_update_state failed || echo "ERROR: could not record update failure"
+fi
+stop_sudo_keepalive
+# Publish shared state while still exclusive; only this run's receipt follows
+# the unlock, so an old terminal cannot overwrite a newer run's progress.
+FINISHED=1
+release_update_lock || exit 1
+record_update_state "$completion" "$LOG_FILE.result" || {
+    echo "ERROR: could not publish update completion result" >&2
+    UPDATE_FAILED=1
+}
+
 echo "══════════════════════════════════════"
-if [[ "$UPDATE_FAILED" -eq 0 ]]; then
+if [[ "$UPDATE_FAILED" -eq 0 && "$completion" == complete-with-warnings ]]; then
+    echo "  Update complete with warnings: core updated; optional app work remains pending."
+    echo "  Optional errors and retry details: $LOG_FILE.after.json"
+elif [[ "$UPDATE_FAILED" -eq 0 ]]; then
     echo "  Update complete!"
 else
     echo "  Update incomplete: see errors above, resolve them, then retry Update OS."
@@ -612,9 +1253,12 @@ echo "  Log: $LOG_FILE"
 echo "══════════════════════════════════════"
 echo
 
-# Auto-close terminal after 3 seconds (user can press Ctrl+C to keep it open)
-echo "Closing in 3 seconds... (Ctrl+C to cancel)"
-sleep 3
+if [[ $UPDATE_FAILED -eq 0 ]]; then
+    echo "Closing in 3 seconds... (Ctrl+C to cancel)"
+    sleep 3
+elif [[ -t 0 ]]; then
+    read -r -p "Update incomplete. Press Enter to close this window. " _
+fi
 
 # After the terminal closes, fire a reboot notification if needed: detached so
 # closing the window cannot kill it, and as the user, whose session bus shows
@@ -624,16 +1268,15 @@ if [[ -f "$REBOOT_MARKER" ]] && command -v smplos-reboot-notify &>/dev/null; the
         setsid -f runuser -u "$SMPLOS_INVOKER_USER" -- env \
             XDG_RUNTIME_DIR="/run/user/$SMPLOS_INVOKER_UID" \
             DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$SMPLOS_INVOKER_UID/bus" \
-            sh -c 'sleep 1; exec smplos-reboot-notify' >/dev/null 2>&1
+            sh -c 'sleep 1; exec smplos-reboot-notify' 9>&- >/dev/null 2>&1
     else
-        setsid -f sh -c 'sleep 1; exec smplos-reboot-notify' >/dev/null 2>&1
+        setsid -f sh -c 'sleep 1; exec smplos-reboot-notify' 9>&- >/dev/null 2>&1
     fi
 fi
 [[ "$UPDATE_FAILED" -eq 0 ]]
 } 2>&1 | tee -a "$LOG_FILE"
 EOF
-chmod +x "$UPDATE_SCRIPT"
+chmod +x "$UPDATE_SCRIPT" || bootstrap_fail "Cannot prepare updater permissions."
 
-# We are always root on a real terminal here (a CLI invocation, or the window we
-# opened as the user before elevating), so run the update inline.
+# The same desktop user and tty own orchestration, builds and sudo credentials.
 exec bash "$UPDATE_SCRIPT"

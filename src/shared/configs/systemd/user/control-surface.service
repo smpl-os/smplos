@@ -1,0 +1,22 @@
+[Unit]
+Description=Macro keypad app (control-surface) for CH552 keypads
+Documentation=https://github.com/smpl-os/smplos/blob/main/KEYPAD.md
+# Runs only while a keypad is plugged in. The keypad's udev rule starts it
+# (SYSTEMD_USER_WANTS); BindsTo= + After= on the keypad's device unit stop it
+# when the keypad is unplugged. It is deliberately not enabled for any target,
+# so with no keypad nothing keypad related runs. See KEYPAD.md.
+BindsTo=smplos-keypad.device
+After=smplos-keypad.device graphical-session.target
+ConditionPathExists=/usr/bin/control-surfaced
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+# The runner forwards typed cheatsheet snapshots through smpl-bar's resident IPC.
+ExecStart=/usr/local/bin/control-surface-run
+# "-": the bar may not be running yet; the resident IPC remains the sole sink.
+ExecStartPost=-/usr/local/bin/bar-ctl set-keypad-present yes
+ExecStopPost=-/usr/local/bin/bar-ctl set-keypad-present no
+Restart=on-failure
+RestartSec=2

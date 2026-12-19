@@ -1,0 +1,120 @@
+#!/bin/bash
+# Lock Screen
+# Locks the screen using hyprlock (Hyprland) or i3lock (X11)
+#
+# On Wayland/Hyprland we run hyprlock SYNCHRONOUSLY so we can attach a
+# post-unlock DPMS cycle. This works around a nvidia-open + Hyprland +
+# hyprlock bug where, after a successful unlock following resume-from-suspend,
+# the compositor regains DRM master but never commits a new frame — backlight
+# comes back on, keyboard input still routes to the (invisible) desktop, but
+# the panel stays black until the machine is hard-power-cycled.
+#
+# Cycling DPMS off/on after hyprlock exits forces a full modeset and page
+# flip, which restores the picture. The extra `hyprctl reload` covers the
+# case where the compositor thinks the output is already on and skips the
+# CRTC power write.
+#
+# Locking never wakes the display. When "turn monitor off" fires before the
+# lock timeout the monitors are already asleep and must stay asleep: Hyprland
+# accepts the session lock on DPMS-off outputs as they are, and wakes them on
+# the next key press or mouse move (misc:key_press_enables_dpms and
+# mouse_move_enables_dpms) with the lock surface already in place. An
+# unconditional "dpms on" here used to light the monitors up showing only the
+# lock-screen clock, and nothing turned them off again until the next input.
+#
+# Every step is logged to a persistent file so that, when the black-screen
+# bug DOES bite and the user has to hard-reboot, we can inspect what
+# actually ran after unlock. /tmp is tmpfs on Arch and gets wiped on boot,
+# so we log under ~/.cache/smplos/ which survives.
+
+LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/smplos"
+mkdir -p "$LOG_DIR" 2>/dev/null
+LOG="$LOG_DIR/lock-screen.log"
+# Cap the log at ~200 KB so it can't grow unbounded across months of use.
+if [[ -f "$LOG" ]] && [[ $(stat -c%s "$LOG" 2>/dev/null || echo 0) -gt 204800 ]]; then
+    tail -c 102400 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+fi
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')" "$*" >> "$LOG"; }
+# Per-output power state for the log, e.g. "HDMI-A-1=off DP-3=on". Bounded so a
+# wedged compositor can never delay the lock.
+output_power_state() {
+    local state
+    state=$(timeout 2 hyprctl monitors 2>/dev/null | awk '
+        /^Monitor / { name = $2 }
+        /dpmsStatus:/ { printf "%s%s=%s", sep, name, ($2 == 1 ? "on" : "off"); sep = " " }')
+    echo "${state:-unknown}"
+}
+log "=== lock-screen invoked (pid $$, WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-none}) ==="
+
+if [[ -n "$WAYLAND_DISPLAY" ]]; then
+    # Observe only: sleeping monitors stay asleep (see the header).
+    log "outputs at lock: $(output_power_state)"
+    # A label with an empty monitor is drawn on every output, which showed one
+    # clock per screen. Pin the clock labels to a single output (the focused
+    # one, else the first) in a generated copy of the config.
+    HYPRLOCK_ARGS=()
+    clock_mon=$(timeout 2 hyprctl monitors -j 2>/dev/null | python3 -c '
+import json, sys
+try:
+    m = json.load(sys.stdin)
+except ValueError:
+    m = []
+m.sort(key=lambda x: not x.get("focused"))
+print(m[0]["name"] if m else "")' 2>/dev/null)
+    conf="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprlock.conf"
+    if [[ -n $clock_mon && -r $conf ]]; then
+        run_conf="${XDG_RUNTIME_DIR:-/tmp}/smplos-hyprlock.conf"
+        awk -v mon="$clock_mon" '
+            /^label[ \t]*\{/ { in_label = 1 }
+            in_label && /^[ \t]*monitor[ \t]*=/ { print "    monitor = " mon; next }
+            /^\}/ { in_label = 0 }
+            { print }' "$conf" > "$run_conf" && HYPRLOCK_ARGS=(-c "$run_conf")
+        log "clock pinned to $clock_mon"
+    fi
+    # Launch hyprlock (skip if already running) — SYNCHRONOUS so we can
+    # run post-unlock recovery below.
+    if pidof hyprlock &>/dev/null; then
+        log "hyprlock already running, skipping launch"
+    else
+        log "launching hyprlock synchronously"
+        start=$(date +%s)
+        hyprlock "${HYPRLOCK_ARGS[@]}"
+        rc=$?
+        log "hyprlock exited rc=$rc after $(($(date +%s) - start))s"
+    fi
+    # Post-unlock recovery: force a DPMS cycle + reload so the compositor
+    # actually paints again on nvidia. Cheap (sub-second) and harmless when
+    # the display was already fine. Log every step: if the screen still goes
+    # black, the log tells us exactly which hyprctl call hung or errored.
+    if command -v hyprctl &>/dev/null; then
+        log "post-unlock recovery: dpms off"
+        sleep 0.2
+        hyprctl dispatch "hl.dsp.dpms({action='off'})" 2>>"$LOG"
+        log "dpms off -> exit $?"
+        sleep 0.4
+        log "post-unlock recovery: dpms on (1st)"
+        hyprctl dispatch "hl.dsp.dpms({action='on'})" 2>>"$LOG"
+        log "dpms on (1st) -> exit $?"
+        sleep 0.2
+        log "post-unlock recovery: hyprctl reload"
+        hyprctl reload 2>>"$LOG"
+        log "reload -> exit $?"
+        sleep 0.2
+        log "post-unlock recovery: dpms on (2nd)"
+        hyprctl dispatch "hl.dsp.dpms({action='on'})" 2>>"$LOG"
+        log "dpms on (2nd) -> exit $?"
+    else
+        log "hyprctl not in PATH — cannot run post-unlock recovery"
+    fi
+    log "=== lock-screen done (pid $$) ==="
+else
+    log "no WAYLAND_DISPLAY — falling back to X11 lockers"
+    if command -v i3lock &>/dev/null; then
+        i3lock -c 1e1e2e
+    elif command -v slock &>/dev/null; then
+        slock
+    else
+        notify-send "Lock" "No lock screen available" -u critical
+        exit 1
+    fi
+fi

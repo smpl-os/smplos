@@ -1,0 +1,48 @@
+#!/bin/bash
+# Report why the screen does not turn off or the machine does not suspend.
+# Run it in a terminal inside the session: smplos-power-doctor
+# Add --fix to start hypridle when it is not running.
+
+section() { printf '\n== %s ==\n' "$1"; }
+FIX=0; [[ "${1:-}" == --fix ]] && FIX=1
+
+section "Environment"
+echo "virtualization: $(systemd-detect-virt 2>&1) (DPMS/suspend timers are skipped unless 'none')"
+echo "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset}  HYPRLAND_INSTANCE_SIGNATURE=${HYPRLAND_INSTANCE_SIGNATURE:+set}"
+
+section "hypridle"
+systemctl --user is-active hypridle.service 2>&1
+pid=$(pgrep -u "$UID" -x hypridle | head -1)
+if [[ -z "$pid" ]]; then
+    echo "NOT RUNNING: no idle timer exists, so the screen never blanks or suspends."
+    if (( FIX )); then
+        systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_RUNTIME_DIR
+        systemctl --user reset-failed hypridle.service 2>/dev/null
+        systemctl --user restart hypridle.service && echo "restarted hypridle.service"
+    else
+        echo "Run: smplos-power-doctor --fix"
+    fi
+else
+    for v in WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE; do
+        tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -q "^$v=" \
+            && echo "hypridle has $v" || echo "hypridle is MISSING $v (DPMS cannot reach Hyprland)"
+    done
+fi
+journalctl --user -u hypridle.service -b --no-pager -n 15 2>&1
+
+section "Timers in ~/.config/hypr/hypridle.conf"
+grep -nE '^\s*#? ?(timeout|on-timeout|lock_cmd|before_sleep_cmd|after_sleep_cmd)|smpl-settings-disabled' \
+    ~/.config/hypr/hypridle.conf 2>&1
+
+section "DPMS helper"
+smplos-hypr-dpms --check && echo "ok"
+
+section "Suspend inhibitors"
+systemd-inhibit --list --no-pager 2>&1
+loginctl show-session "${XDG_SESSION_ID:-self}" -p Active -p State -p Type 2>&1
+
+section "Monitors"
+hyprctl monitors 2>&1 | grep -E "^Monitor|scale|focused|dpms"
+
+section "Session services log"
+tail -n 15 ~/.cache/smplos/session-services.log 2>&1

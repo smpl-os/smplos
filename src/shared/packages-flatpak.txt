@@ -1,0 +1,32 @@
+# smplOS - Flatpak Applications
+# These are bundled into the ISO as .flatpak bundles for offline install
+# Format: Flathub application ID (one per line)
+
+# Security / Password managers
+org.keepassxc.KeePassXC
+
+# Browsers
+# com.google.Chrome
+# org.mozilla.firefox
+
+# Communication
+# org.signal.Signal
+# com.discordapp.Discord
+# org.telegram.desktop
+
+# Media
+# com.spotify.Client
+# com.obsproject.Studio
+
+# Development
+# com.visualstudio.code
+# com.jetbrains.IntelliJ-IDEA-Community
+
+# Office
+# org.libreoffice.LibreOffice
+# org.onlyoffice.desktopeditors
+
+# Graphics
+# org.gimp.GIMP
+# org.inkscape.Inkscape
+# org.blender.Blender

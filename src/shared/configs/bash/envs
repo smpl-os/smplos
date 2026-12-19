@@ -1,0 +1,5 @@
+# Editor used by CLI
+export EDITOR="${EDITOR:-micro}"
+export VISUAL="${VISUAL:-$EDITOR}"
+export SUDO_EDITOR="$EDITOR"
+export BAT_THEME=ansi

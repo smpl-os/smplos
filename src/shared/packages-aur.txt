@@ -1,0 +1,49 @@
+# smplOS Shared AUR Packages
+# These packages are built from the Arch User Repository
+# Custom packages (src/shared/pkgbuilds/*) are also listed here.
+
+# AUR helper (so users can install AUR packages after install)
+yay-bin
+
+# Bounded Signal notification pre-forward hook; no daemon restart on install.
+dunst-smplos
+
+# Screenshot annotation tool (pre-compiled binary)
+satty-bin
+
+# Live (video) wallpaper player for animated theme backgrounds (Wayland)
+mpvpaper
+
+# Brave browser (pre-compiled binary from AUR)
+brave-bin
+
+# smplOS custom Nemo (built from src/shared/pkgbuilds/nemo-smpl)
+nemo-smpl
+
+# Auto-snapshot before every pacman update (pacman hook for timeshift)
+# Built from src/shared/pkgbuilds/timeshift-autosnap (git source, avoids
+# Codeberg tarball endpoint which returns intermittent HTTP 500 errors)
+# timeshift-autosnap
+
+# Local AI dictation daemon (Whisper-based, fully offline speech-to-text)
+voxtype-bin
+
+# Mullvad VPN client (built from src/shared/pkgbuilds/mullvad-vpn-bin)
+# Repackaged from the upstream .deb on mullvad.net and verified against
+# Mullvad's PGP code-signing key -- avoids AUR maintainer trust chain.
+# Daemon is enabled at boot; kill-switch service is opt-in (see .install).
+mullvad-vpn-bin
+
+# WCH ISP flasher for Settings > Keypad > Firmware (CH552 macro keypads).
+# Only `keypad-ctl firmware flash` drives it (info + flash, never config).
+wchisp
+
+# The keypad app (control-surfaced; src/shared/pkgbuilds/control-surface):
+# a pinned smpl-apps release asset. Runs only while a keypad is plugged in.
+control-surface
+
+# Hyprland plugins/extras (optional)
+# hyprland-plugins-git
+
+# OpenChamber: shipped in every edition
+openchamber-arch-bin

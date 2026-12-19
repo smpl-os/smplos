@@ -1,0 +1,69 @@
+#!/bin/bash
+# smplOS Background Restore (login/reboot)
+# Restores the last wallpaper from the saved symlink.
+# If no wallpaper was previously set, picks the first from the theme.
+
+CURRENT_BG_LINK="$HOME/.config/smplos/current/background"
+THEME_BACKGROUNDS="$HOME/.config/smplos/current/theme/backgrounds"
+
+is_video() { [[ "${1,,}" =~ \.(mp4|webm|mkv)$ ]]; }
+
+set_wallpaper() {
+  pkill -x swaybg 2>/dev/null; pkill -x mpvpaper 2>/dev/null
+  sleep 0.1
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    if is_video "$1"; then
+      if ! command -v mpvpaper &>/dev/null; then
+        # No live-wallpaper player: show the theme's first still instead
+        set -- "$(find -L "$THEME_BACKGROUNDS" -maxdepth 1 -type f \
+          \( -name '*.jpg' -o -name '*.png' -o -name '*.jpeg' -o -name '*.webp' \) 2>/dev/null | sort | head -1)"
+        [[ -n "$1" ]] || return 1
+        swaybg -i "$1" -m fill &>/dev/null &
+        disown $! 2>/dev/null
+        return
+      fi
+      mpvpaper -p -o "no-audio loop hwdec=auto panscan=1.0" '*' "$1" &>/dev/null &
+    else
+      swaybg -i "$1" -m fill &>/dev/null &
+    fi
+    disown $! 2>/dev/null
+  elif [[ -n "${DISPLAY:-}" ]]; then
+    is_video "$1" || feh --bg-fill "$1" 2>/dev/null
+  fi
+}
+
+# Resume timed rotation if enabled
+theme-bg-auto start 2>/dev/null
+
+# 1. Try the saved symlink
+target=$(readlink -f "$CURRENT_BG_LINK" 2>/dev/null)
+if [[ -n "$target" && -f "$target" ]]; then
+  set_wallpaper "$target" && exit 0
+fi
+
+# 2. Symlink missing or broken -- find the first background from current theme.
+# Only fall back to ~/Pictures/Wallpapers if the theme has NO backgrounds directory
+# (an empty dir means the theme intentionally uses solid color, same as theme-bg-next).
+if [[ -d "$THEME_BACKGROUNDS" ]]; then
+  first_bg=$(find -L "$THEME_BACKGROUNDS" -maxdepth 1 -type f \
+    \( -name '*.jpg' -o -name '*.png' -o -name '*.jpeg' -o -name '*.webp' -o -name '*.mp4' -o -name '*.webm' \) \
+    2>/dev/null | sort | head -1)
+else
+  first_bg=$(find -L "$HOME/Pictures/Wallpapers" -maxdepth 1 -type f \
+    \( -name '*.jpg' -o -name '*.png' -o -name '*.jpeg' -o -name '*.webp' \) \
+    2>/dev/null | sort | head -1)
+fi
+
+if [[ -n "$first_bg" ]]; then
+  mkdir -p "$(dirname "$CURRENT_BG_LINK")"
+  ln -snf "$first_bg" "$CURRENT_BG_LINK"
+  set_wallpaper "$first_bg" && exit 0
+fi
+
+# 3. No images at all -- solid color from theme
+bg_color=$(grep '^background' "$HOME/.config/smplos/current/theme/colors.toml" 2>/dev/null | head -1 | sed 's/.*"\(#[^"]*\)".*/\1/')
+bg_color="${bg_color:-#0a0a0a}"
+if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+  swaybg -c "$bg_color" &>/dev/null &
+  disown $! 2>/dev/null
+fi

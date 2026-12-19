@@ -1,0 +1,13 @@
+[Unit]
+Description=Dunst notification daemon
+Documentation=man:dunst(1)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.Notifications
+Environment=GIO_USE_VFS=local
+ExecStart=/usr/bin/dunst
+ExecReload=/usr/bin/dunstctl reload
+Slice=session.slice

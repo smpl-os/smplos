@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Alt+F2 command runner: type a command, Enter to run it detached.
+read -e -p 'run: ' cmd || exit 0
+[[ -n $cmd ]] && setsid -f bash -c "$cmd" >/dev/null 2>&1

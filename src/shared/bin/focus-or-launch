@@ -1,0 +1,126 @@
+#!/bin/bash
+# Focus an existing window or launch the app if not running.
+# Works on Hyprland/Wayland and DWM/X11.
+#
+# Two calling conventions:
+#   focus-or-launch <window-class> <launch-command...>
+#     Classic usage: explicit class + explicit launch command.
+#     e.g. focus-or-launch firefox firefox
+#          focus-or-launch doublecmd doublecmd
+#          focus-or-launch Missioncenter missioncenter
+#          focus-or-launch st-256color "terminal -e btop"
+#
+#   focus-or-launch <name>
+#     Single-arg usage (called by notif-center for notification actions).
+#     <name> is a desktop-entry name (e.g. "signal-desktop", "brave-browser")
+#     or an appname. Tries to focus an existing window, then launches via
+#     gtk-launch (compositor-agnostic) or runs <name> directly.
+#
+#   focus-or-launch --current-workspace <class> <command...>
+#     Focus only on the current workspace, or create a new window there.
+#     The explicit command must create a window even if the app is running.
+
+if [[ "${1:-}" == "--current-workspace" ]]; then
+  shift
+  exec "$(dirname "$(readlink -f "$0")")/focus-or-launch-workspace" "$@"
+fi
+
+CLASS="$1"; shift
+
+[[ -z "$CLASS" ]] && { echo "Usage: focus-or-launch <class> [command...]" >&2; exit 1; }
+
+# Re-source Hyprland env so WAYLAND_DISPLAY etc. are available when
+# called from notif-center (which may have a stripped environment).
+# Skip if already inside a live Hyprland session — env is already correct
+# and the naive assignment (no eval) would set PATH to a literal string
+# like '$HOME/...:$PATH' rather than expanding it, breaking command lookup.
+if [[ -f "$HOME/.config/hypr/envs.conf" && -z "$HYPRLAND_INSTANCE_SIGNATURE" ]]; then
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^env\ =\ ([^,]+),(.+)$ ]]; then
+      # eval expands $HOME/$PATH etc. inside the value correctly
+      eval "export ${BASH_REMATCH[1]}=\"${BASH_REMATCH[2]}\""
+    fi
+  done < "$HOME/.config/hypr/envs.conf"
+fi
+
+# Detect compositor
+IS_HYPRLAND=false
+IS_X11=false
+[[ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]] && IS_HYPRLAND=true
+[[ -z "$WAYLAND_DISPLAY" && -n "$DISPLAY" ]] && IS_X11=true
+
+# --- Try to focus an existing window ---
+focus_existing() {
+  local cls="$1"
+  if $IS_HYPRLAND; then
+    # Find the workspace ID of the first matching window.
+    local ws_id window
+    window=$(hyprctl -j clients 2>/dev/null \
+      | jq -c --arg c "$cls" \
+        '[.[] | select((.class//"" | test($c;"i")) or (.initialClass//"" | test($c;"i")))]
+         | first // {}' \
+      2>/dev/null)
+    ws_id=$(jq -r '.workspace.id // empty' <<< "$window")
+    if [[ -n "$ws_id" && "$ws_id" =~ ^[0-9]+$ ]]; then
+      if [[ -f "$HOME/.config/smplos/workspace-policy.enabled" ]]; then
+        exec workspace-ctl focus-window "$(jq -r '.address' <<< "$window")"
+      fi
+      # Sync ALL monitors to the same workspace group (Windows-style virtual desktop).
+      # Group = ((workspace_id - 1) % 10) + 1
+      local group=$(( (ws_id - 1) % 10 + 1 ))
+      workspace-group "$group" 2>/dev/null || true
+      # Hyprland 0.55+ interprets `hyprctl dispatch` arguments as Lua code
+      # (the old text-based dispatch protocol is gone). Use the hl.dsp.* API.
+      hyprctl dispatch "hl.dsp.focus({window=\"class:(?i)${cls}\"})" >/dev/null 2>&1
+      return 0
+    fi
+  fi
+  if $IS_X11; then
+    if command -v wmctrl &>/dev/null; then
+      wmctrl -a "$cls" 2>/dev/null && return 0
+      wmctrl -x -a "${cls}.${cls}" 2>/dev/null && return 0
+    fi
+    if command -v xdotool &>/dev/null; then
+      xdotool search --classname "(?i)$cls" windowactivate 2>/dev/null && return 0
+    fi
+  fi
+  return 1
+}
+
+# --- Launch an app ---
+launch_app() {
+  local name="$1"; shift  # remaining args = explicit command (classic mode)
+
+  if [[ $# -gt 0 ]]; then
+    # Classic mode: explicit launch command given. Use setsid on both
+    # compositors -- on Hyprland 0.55+, `hyprctl dispatch exec` now treats
+    # its argument as Lua code, so the old text form is unusable. setsid
+    # also avoids depending on the compositor IPC at all.
+    setsid "$@" &
+    return
+  fi
+
+  # Single-arg mode: use gtk-launch (compositor-agnostic, respects SingleInstance).
+  # gtk-launch reads the .desktop Exec= and uses D-Bus activation when available,
+  # so most apps (Signal, Thunderbird, etc.) raise their existing window.
+  name="${name%.desktop}"
+  desktop_file=""
+  for dir in "$HOME/.local/share/applications" "/usr/local/share/applications" "/usr/share/applications"; do
+    [[ -f "$dir/${name}.desktop" ]] && desktop_file="$dir/${name}.desktop" && break
+  done
+
+  if [[ -n "$desktop_file" ]]; then
+    setsid gtk-launch "$name" &
+  elif command -v "$name" &>/dev/null; then
+    setsid "$name" &
+  else
+    echo "focus-or-launch: could not find or launch '$name'" >&2
+    exit 1
+  fi
+}
+
+if focus_existing "$CLASS"; then
+  exit 0
+fi
+
+launch_app "$CLASS" "$@"
