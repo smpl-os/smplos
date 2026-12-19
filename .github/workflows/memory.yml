@@ -1,0 +1,31 @@
+name: Memory and swap
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/memory.yml"
+      - "src/shared/bin/smplos-swap"
+      - "tests/test_smplos_swap.py"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/memory.yml"
+      - "src/shared/bin/smplos-swap"
+      - "tests/test_smplos_swap.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  swap-helper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check shell syntax
+        run: bash -n src/shared/bin/smplos-swap
+      - name: Check status, limits and fstab handling
+        run: python3 -m unittest discover -s tests -p 'test_smplos_swap.py' -v
