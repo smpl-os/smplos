@@ -126,7 +126,7 @@ if [[ $EUID -eq 0 ]]; then
     echo "Run smplos-update as your desktop user, without sudo or pkexec." >&2
     exit 1
 fi
-export PATH="/tmp/tmpa68x7dhl/system/usr/local/sbin:/tmp/tmpa68x7dhl/system/usr/local/bin:$PATH"
+export PATH="/tmp/tmph1tf7j8v/system/usr/local/sbin:/tmp/tmph1tf7j8v/system/usr/local/bin:$PATH"
 SMPLOS_PATH="${SMPLOS_PATH:-$HOME/.local/share/smplos}"
 export SMPLOS_UPDATE_COORDINATOR=1
 LOG_DIR="$HOME/.local/state/smplos/update"
@@ -190,7 +190,7 @@ source_updater="$SMPLOS_PATH/repo/src/shared/bin/smplos-os-update"
 source_checker="$SMPLOS_PATH/repo/src/shared/bin/smplos-update-check"
 if [[ ! -r "$source_updater" || ! -r "$source_checker" ]] ||
     ! grep -qxF 'SMPLOS_UPDATE_PROTOCOL=1' "$source_updater"; then
-    enrollment=/tmp/tmpa68x7dhl/system/usr/local/bin/smplos-update-bootstrap
+    enrollment=/tmp/tmph1tf7j8v/system/usr/local/bin/smplos-update-bootstrap
     [[ -r "$enrollment" ]] || bootstrap_fail "Updater bootstrap is missing; no package upgrade was started."
     enrollment_args=(--mode "$UPDATE_MODE")
     [[ $BOOTSTRAP_ONLY -eq 0 ]] || enrollment_args+=(--bootstrap-only)
@@ -202,7 +202,7 @@ if [[ "${SMPLOS_UPDATER_REFRESHED:-0}" != 1 ]]; then
     if ! bash "$source_updater" --scripts 2>&1 | tee -a "$SMPLOS_UPDATE_LOG_FILE"; then
         bootstrap_fail "Updater bootstrap failed."
     fi
-    fresh=/tmp/tmpa68x7dhl/system/usr/local/bin/smplos-update
+    fresh=/tmp/tmph1tf7j8v/system/usr/local/bin/smplos-update
     if [[ ! -x "$fresh" ]]; then
         bootstrap_fail "Updater bootstrap did not install $fresh."
     fi
@@ -247,7 +247,7 @@ UPDATE_FAILED=0
 SYSTEM_UPGRADED=0
 
 # Prefer canonical scripts over historical user-local shadow copies.
-export PATH="/tmp/tmpa68x7dhl/system/usr/local/sbin:/tmp/tmpa68x7dhl/system/usr/local/bin:$PATH"
+export PATH="/tmp/tmph1tf7j8v/system/usr/local/sbin:/tmp/tmph1tf7j8v/system/usr/local/bin:$PATH"
 
 SMPLOS_PATH="${SMPLOS_PATH:-$HOME/.local/share/smplos}"
 POLICY_DIR="$SMPLOS_PATH/repo/src/shared/update-policy"
