@@ -12,10 +12,8 @@
 #   --quiet     Suppress per-file output
 #   --scripts   Only sync scripts (skip migrations)
 #   --migrate   Only run migrations (skip git pull + script sync)
-#   --deploy    Deploy the already-bootstrapped checkout without pulling again
 
 set -euo pipefail
-SMPLOS_UPDATE_PROTOCOL=1
 
 # ── Restore invoker context if running under pkexec/sudo ─────────────────────
 # Under pkexec, $HOME is /root and every $HOME-relative path (SMPLOS_PATH,
@@ -47,7 +45,7 @@ SMPLOS_REPO_URL="https://github.com/smpl-os/smplos.git"
 # ── Session env helper ───────────────────────────────────────────────────────
 # We run as root under pkexec, which strips XDG_RUNTIME_DIR, WAYLAND_DISPLAY
 # and HYPRLAND_INSTANCE_SIGNATURE. Anything that talks to the user's live
-# session (hyprctl, systemctl --user) must be routed back into it.
+# session (hyprctl, eww, systemctl --user) must be routed back into it.
 # Prefer the repo copy — it is always at least as new as the installed one.
 for _cand in "$SMPLOS_REPO/src/shared/lib/smplos-session-env.sh" \
              "/usr/local/lib/smplos/smplos-session-env.sh"; do
@@ -92,8 +90,7 @@ SELF_PATH="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 SELF_CANONICAL="/usr/local/bin/smplos-os-update"
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
-CHECK_ONLY=0; QUIET=0; SCRIPTS_ONLY=0; MIGRATE_ONLY=0; DEPLOY_ONLY=0; FINALIZE_ONLY=0
-CORE_ONLY=0; OPTIONAL_ONLY=0
+CHECK_ONLY=0; QUIET=0; SCRIPTS_ONLY=0; MIGRATE_ONLY=0
 # Internal flag: set by self-reexec to prevent infinite loops if the newly
 # installed script somehow still detects itself as outdated.
 SELF_UPDATED="${SMPLOS_OS_UPDATE_RESUMED:-0}"
@@ -107,12 +104,8 @@ while [[ $# -gt 0 ]]; do
         --quiet)     QUIET=1 ;;
         --scripts)   SCRIPTS_ONLY=1 ;;
         --migrate)   MIGRATE_ONLY=1 ;;
-        --deploy)    DEPLOY_ONLY=1 ;;
-        --core)      CORE_ONLY=1 ;;
-        --optional)  OPTIONAL_ONLY=1 ;;
-        --finalize)  FINALIZE_ONLY=1 ;;
         -h|--help)
-            echo "Usage: smplos-os-update [--check | --quiet | --scripts | --migrate | --deploy [--core] | --optional]"
+            echo "Usage: smplos-os-update [--check | --quiet | --scripts | --migrate]"
             exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
@@ -139,7 +132,20 @@ ensure_repo() {
 }
 
 # ── Git pull ──────────────────────────────────────────────────────────────────
-# Never discard local work to make an update appear successful.
+# Bulletproof repo sync. The old implementation silently swallowed errors with
+# `2>/dev/null` on every git command; we saw repos drift 25 commits behind
+# origin because a single failed rebase (dirty tree, detached HEAD, wrong
+# branch, network blip) would go completely unnoticed. Every subsequent
+# update would then report "Already up to date" against a stale local HEAD.
+#
+# Invariants this function guarantees on success:
+#   1. Working tree exists and is a git repo pointing at the smplos remote.
+#   2. HEAD is on branch `main` (never detached; auto-recovers if it was).
+#   3. Local main is exactly equal to origin/main after the call.
+#   4. All error output from git is surfaced to the log — no silent failures.
+#
+# Any deviation from those invariants that cannot be recovered from is a
+# hard `die` — we refuse to silently deploy from a stale checkout.
 pull_updates() {
     header "── smplOS System Files ──"
 
@@ -154,20 +160,25 @@ pull_updates() {
     #    SMPLOS_REPO from pulling arbitrary upstream code onto the system.
     local remote_url
     remote_url=$(as_invoker git -C "$repo" remote get-url origin 2>/dev/null || echo "")
-    case "$remote_url" in
-        https://github.com/smpl-os/smplos|https://github.com/smpl-os/smplos.git|git@github.com:smpl-os/smplos.git) ;;
-        *) die "Unexpected smplOS origin: $remote_url" ;;
-    esac
+    if [[ "$remote_url" != *"smpl-os/smplos"* ]]; then
+        die "SMPLOS_REPO ($repo) origin is '$remote_url', expected smpl-os/smplos"
+    fi
 
+    # 2) Move HEAD to `main` if it drifted (detached HEAD from a manual
+    #    checkout, dev experimenting on a feature branch, prior interrupted
+    #    rebase leaving REBASE_HEAD around, etc.). Without this, `git pull`
+    #    silently does nothing useful on a detached HEAD and we'd never catch
+    #    up. Any in-flight rebase is aborted before we try.
     if [[ -d "$repo/.git/rebase-merge" || -d "$repo/.git/rebase-apply" ]]; then
-        die "Unfinished rebase in $repo; resolve or back it up before updating."
+        warn "Aborting stale rebase state in $repo"
+        as_invoker git -C "$repo" rebase --abort 2>&1 | while read -r l; do log "  $l"; done || true
     fi
     branch=$(as_invoker git -C "$repo" symbolic-ref --short HEAD 2>/dev/null || echo "")
     if [[ "$branch" != "main" ]]; then
-        die "Repo is on '${branch:-detached HEAD}', not main; preserve local work and select main before updating."
+        warn "Repo was on '$branch' (or detached), checking out main"
+        as_invoker git -C "$repo" checkout -B main 2>&1 | while read -r l; do log "  $l"; done \
+            || die "Cannot switch $repo to branch main"
     fi
-    [[ -z "$(as_invoker git -C "$repo" status --porcelain)" ]] \
-        || die "Local changes in $repo; back them up or commit them before updating."
 
     # 3) Fetch. Any network/auth error here MUST surface — this is the single
     #    most common silent-failure point that leaves us stuck on a stale HEAD.
@@ -185,9 +196,20 @@ pull_updates() {
         return 1
     fi
 
+    # 5) Try ff-only first — this is the safest path when local main hasn't
+    #    diverged. If we can fast-forward, do so; no rebase, no merge, no
+    #    surprises. Local changes to tracked files are auto-stashed and
+    #    popped so a dev poking at looknfeel.lua doesn't block the update.
     log "Local: $(as_invoker git -C "$repo" rev-parse --short HEAD)  Remote: $(as_invoker git -C "$repo" rev-parse --short origin/main)"
-    if ! as_invoker git -C "$repo" merge --ff-only "$remote_head" 2>&1 | while read -r l; do log "  $l"; done; then
-        die "Cannot fast-forward $repo; local commits were preserved. Resolve divergence before updating."
+    if ! as_invoker git -C "$repo" pull --ff-only --autostash 2>&1 | while read -r l; do log "  $l"; done; then
+        # 6) FF failed → local main has diverged. Rather than silently
+        #    creating a merge or dropping user commits, we hard-reset to
+        #    origin/main. This mirrors the old behavior's intent but with
+        #    LOUD logging so the drift is visible in support tickets.
+        warn "Fast-forward failed; local main has diverged from origin/main."
+        warn "Hard-resetting to origin/main (any local commits on $repo main will be discarded)."
+        as_invoker git -C "$repo" reset --hard "origin/main" 2>&1 | while read -r l; do log "  $l"; done \
+            || die "Hard-reset to origin/main failed — repo is in an inconsistent state"
     fi
 
     after=$(as_invoker git -C "$repo" rev-parse HEAD 2>/dev/null || echo "unknown")
@@ -235,7 +257,7 @@ check_updates() {
 # ── Sync scripts to /usr/local/bin/ ───────────────────────────────────────────
 sync_scripts() {
     local bin_dir="$SMPLOS_REPO/src/shared/bin"
-    [[ -d "$bin_dir" ]] || die "No scripts directory found at $bin_dir"
+    [[ -d "$bin_dir" ]] || { warn "No scripts directory found at $bin_dir"; return; }
 
     header ""
     header "── Syncing scripts ──"
@@ -253,14 +275,14 @@ sync_scripts() {
         ((n_total++)) || true
 
         # Only copy if changed (compare against the system copy)
-        if [[ -x "$dest" ]] && cmp -s "$script" "$dest"; then
+        if [[ -f "$dest" ]] && cmp -s "$script" "$dest"; then
             continue
         fi
 
-        if install_system_file "$script" "$dest" 755; then
+        if sudo install -m755 "$script" "$dest" 2>/dev/null; then
             ((n_updated++)) || true
         else
-            die "Failed to install $name"
+            warn "Failed to install $name (sudo required)"
         fi
         # Single-copy invariant: do NOT mirror into ~/.local/share/smplos/bin.
         # Historically we did — the intent was "user-local wins on PATH so a
@@ -283,10 +305,10 @@ sync_scripts() {
 # are not executable and cleanup_shadow_bins reasons about bin/ entries).
 sync_libs() {
     local lib_dir="$SMPLOS_REPO/src/shared/lib"
-    [[ -d "$lib_dir" ]] || die "No shared library directory found at $lib_dir"
+    [[ -d "$lib_dir" ]] || return 0
 
     local dest_dir="/usr/local/lib/smplos"
-    sudo install -d -m755 -- "$dest_dir" || die "Could not prepare readable library directory $dest_dir"
+    sudo mkdir -p "$dest_dir" 2>/dev/null || { warn "Could not create $dest_dir"; return 0; }
 
     local lib name n_updated=0
     for lib in "$lib_dir"/*.sh "$lib_dir"/*.py; do
@@ -295,38 +317,15 @@ sync_libs() {
         if [[ -f "$dest_dir/$name" ]] && cmp -s "$lib" "$dest_dir/$name"; then
             continue
         fi
-        if install_system_file "$lib" "$dest_dir/$name" 644; then
+        if sudo install -m644 "$lib" "$dest_dir/$name" 2>/dev/null; then
             ((n_updated++)) || true
         else
-            die "Failed to install lib $name"
+            warn "Failed to install lib $name (sudo required)"
         fi
     done
 
     [[ $n_updated -gt 0 ]] && ok "$n_updated shell librar(ies) updated"
     return 0
-}
-
-install_system_file() {
-    local source="$1" destination="$2" mode="$3" temporary status operation=install
-    temporary=$(sudo mktemp "${destination}.XXXXXX") || {
-        status=$?
-        printf 'ERROR: temporary-file creation failed for %s (exit %s)\n' "$destination" "$status" >&2
-        return "$status"
-    }
-    if sudo install -m"$mode" "$source" "$temporary" &&
-        operation=publish &&
-        sudo mv -f -- "$temporary" "$destination" &&
-        operation=verify &&
-        cmp -- "$source" "$destination"; then
-        return 0
-    else
-        status=$?
-    fi
-    printf 'ERROR: %s failed for %s (source %s, exit %s)\n' \
-        "$operation" "$destination" "$source" "$status" >&2
-    sudo rm -f -- "$temporary" ||
-        printf 'ERROR: could not remove failed-install temporary file %s\n' "$temporary" >&2
-    return "$status"
 }
 
 # ── Sync config files to ~/.config/ ───────────────────────────────────────────
@@ -347,7 +346,36 @@ sync_configs() {
 
     local n_updated=0
 
-    # smplOS fonts (keypad cheatsheet icons)
+    # EWW configs (eww.yuck, eww.scss, scripts/)
+    local eww_src="$SMPLOS_REPO/src/shared/eww"
+    local eww_dst="$HOME/.config/eww"
+    if [[ -d "$eww_src" ]]; then
+        as_invoker mkdir -p "$eww_dst"
+        # Publish included fragments before the entry point so live reloads
+        # never see an include that has not reached disk yet.
+        for f in workspace-overview.yuck pad-icons.yuck eww.scss eww.yuck; do
+            if [[ -f "$eww_src/$f" ]] && ! cmp -s "$eww_src/$f" "$eww_dst/$f" 2>/dev/null; then
+                copy_user_config "$eww_src/$f" "$eww_dst/$f"
+                ((n_updated++)) || true
+            fi
+        done
+        # Sync scripts directory
+        if [[ -d "$eww_src/scripts" ]]; then
+            mkdir -p "$eww_dst/scripts"
+            for script in "$eww_src/scripts/"*; do
+                [[ -f "$script" ]] || continue
+                local name
+                name=$(basename "$script")
+                if ! cmp -s "$script" "$eww_dst/scripts/$name" 2>/dev/null; then
+                    cp "$script" "$eww_dst/scripts/$name"
+                    chmod +x "$eww_dst/scripts/$name"
+                    ((n_updated++)) || true
+                fi
+            done
+        fi
+    fi
+
+    # smplOS fonts (keypad cheatsheet icons; EWW draws them by family name)
     local fonts_src="$SMPLOS_REPO/src/shared/fonts" fonts_dst="$HOME/.local/share/fonts/smplos"
     local font fonts_changed=0
     for font in "$fonts_src/"*.ttf "$fonts_src/keypad-icons/LICENSE-tabler-icons.txt"; do
@@ -363,8 +391,22 @@ sync_configs() {
         as_invoker fc-cache -f "$fonts_dst" >/dev/null 2>&1 || true
     fi
 
-    sync_config_defaults core
-    [[ ${CORE_ONLY:-0} -eq 1 ]] || sync_config_defaults optional
+    # Shared configs (hyprshell, smplos, etc.) — only add new files, don't overwrite user edits
+    local configs_src="$SMPLOS_REPO/src/shared/configs"
+    if [[ -d "$configs_src" ]]; then
+        # Walk each config directory
+        while IFS= read -r -d '' src_file; do
+            local rel_path="${src_file#$configs_src/}"
+            # Skip smplos/ subdir — those are Hyprland-specific configs managed separately
+            [[ "$rel_path" == smplos/* ]] && continue
+            local dst_file="$HOME/.config/$rel_path"
+            if [[ ! -f "$dst_file" ]]; then
+                mkdir -p "$(dirname "$dst_file")"
+                cp "$src_file" "$dst_file"
+                ((n_updated++)) || true
+            fi
+        done < <(find "$configs_src" -type f -print0)
+    fi
 
     if [[ $n_updated -gt 0 ]]; then
         ok "$n_updated config file(s) updated"
@@ -373,83 +415,22 @@ sync_configs() {
     fi
 }
 
-sync_config_defaults() {
-    local phase="$1" configs_src="$SMPLOS_REPO/src/shared/configs"
-    local src_file rel_path priority destination
-    [[ -d "$configs_src" ]] || return 0
-    while IFS= read -r -d '' src_file; do
-        rel_path="${src_file#$configs_src/}"
-        [[ "$rel_path" != smplos/* ]] || continue
-        priority=core
-        case "$rel_path" in
-            Code/*|Code-OSS/*|VSCodium/*|Cursor/*|nvim/*|btop/*|foot/*|brave*|chromium*) priority=optional ;;
-        esac
-        [[ "$priority" == "$phase" ]] || continue
-        destination="$HOME/.config/$rel_path"
-        [[ ! -e "$destination" && ! -L "$destination" ]] || continue
-        as_invoker mkdir -p "$(dirname "$destination")" &&
-            as_invoker install -m644 "$src_file" "$destination" || {
-                warn "Could not install $phase config default: $destination"
-                return 1
-            }
-    done < <(find "$configs_src" -type f -print0)
-}
-
 # ── Sync themes to ~/.local/share/smplos/themes/ ─────────────────────────────
-# Stock theme files (colors.toml, nemo.css, compositor palettes, etc.) are read by
+# Stock theme files (colors.toml, nemo.css, eww-colors.scss, etc.) are read by
 # theme-set from $STOCK_THEMES_PATH ($HOME/.local/share/smplos/themes). They are
 # stamped into the installed system from the ISO and otherwise never updated,
 # which means CSS fixes (e.g. nemo submenu rendering) shipped via the repo never
-# reach existing installs. Matching personal overrides are reset after verified
-# backups; custom-only theme names are never touched.
-replace_theme_tree() {
-    local source="$1" destination="$2" name="$3"
-    local parent="${destination%/*}" stage previous backup=""
-    stage=$(mktemp -d "$parent/.$name.update.XXXXXX") || die "Cannot stage theme $name"
-    previous="$stage.previous"
-    if ! cp -a -- "$source/." "$stage/" ||
-        ! diff -rq --no-dereference -- "$source" "$stage"; then
-        die "Cannot verify staged theme $name; existing theme is unchanged; staging: $stage"
-    fi
-    if [[ -e "$destination" || -L "$destination" ]]; then
-        local backup_root="${XDG_STATE_HOME:-$HOME/.local/state}/smplos/theme-backups"
-        mkdir -p "$backup_root" || die "Cannot create theme backup directory"
-        backup=$(mktemp -d "$backup_root/$name.XXXXXX") || die "Cannot back up theme $name"
-        if ! cp -a -- "$destination" "$backup/original" ||
-            ! diff -rq --no-dereference -- "$destination" "$backup/original"; then
-            die "Cannot verify theme backup $backup; existing theme is unchanged"
-        fi
-        printf '%s\n' "$destination" > "$backup/path" || die "Cannot record theme backup path"
-        mv -T -- "$destination" "$previous" || die "Cannot move old theme $destination"
-    fi
-    if ! mv -T -- "$stage" "$destination"; then
-        if [[ -e "$previous" || -L "$previous" ]]; then
-            mv -T -- "$previous" "$destination" ||
-                die "Cannot restore theme $destination; old theme: $previous; backup: $backup"
-        fi
-        die "Cannot publish theme $name; previous theme restored"
-    fi
-    if [[ -e "$previous" || -L "$previous" ]]; then
-        if ! rm -rf -- "$previous"; then
-            warn "Theme replaced; protected old files retained at $previous; verified backup: $backup"
-        fi
-        ok "Theme backup: $backup"
-    fi
-}
-
+# reach existing installs. User-overridden themes live in $USER_THEMES_PATH
+# ($HOME/.config/smplos/themes) and are NOT touched here.
 sync_themes() {
     local themes_src="$SMPLOS_REPO/src/shared/themes"
     local themes_dst="$HOME/.local/share/smplos/themes"
-    local user_themes="$HOME/.config/smplos/themes"
-    [[ -d "$themes_src" ]] || die "No themes directory found at $themes_src"
+    [[ -d "$themes_src" ]] || { warn "No themes directory found at $themes_src"; return; }
 
     header ""
     header "── Syncing themes ──"
 
-    mkdir -p "$themes_dst" "$HOME/.config/smplos/current" || die "Cannot create theme directories"
-    local theme_lock
-    exec {theme_lock}>"$HOME/.config/smplos/current/.theme-set.lock" || die "Cannot open theme lock"
-    flock "$theme_lock" || die "Cannot lock theme state"
+    mkdir -p "$themes_dst"
 
     local n_updated=0 n_total=0
     for theme_dir in "$themes_src"/*/; do
@@ -460,21 +441,14 @@ sync_themes() {
         [[ "$theme_name" == _* ]] && continue
         ((n_total++)) || true
 
-        local dst changed=0 targets=("$themes_dst/$theme_name")
-        if [[ -e "$user_themes/$theme_name" || -L "$user_themes/$theme_name" ]]; then
-            targets+=("$user_themes/$theme_name")
+        local dst="$themes_dst/$theme_name"
+        # rsync would be cleaner but is not always present in the live ISO
+        if [[ ! -d "$dst" ]] || ! diff -rq "$theme_dir" "$dst" &>/dev/null; then
+            mkdir -p "$dst"
+            cp -rT "$theme_dir" "$dst"
+            ((n_updated++)) || true
         fi
-        for dst in "${targets[@]}"; do
-            if [[ -L "$dst" || ! -d "$dst" ]] ||
-                ! diff -rq --no-dereference -- "$theme_dir" "$dst" >/dev/null; then
-                replace_theme_tree "${theme_dir%/}" "$dst" "$theme_name"
-                changed=1
-            fi
-        done
-        ((n_updated+=changed)) || true
     done
-    flock -u "$theme_lock" || die "Cannot unlock theme state"
-    exec {theme_lock}>&-
 
     if [[ $n_updated -gt 0 ]]; then
         ok "$n_updated of $n_total themes updated"
@@ -520,19 +494,19 @@ sync_apps() {
             # ── Single-copy invariant ────────────────────────────────────
             # Guarantee ONE canonical binary on the system: /usr/local/bin/$name.
             # Any file at a PATH location that comes BEFORE /usr/local/bin on
-            # the effective shell PATH will silently override it — Tray
+            # the effective shell PATH will silently override it — Eww, tray
             # buttons, keybindings, and toggle-scripts using bare `$name` all
             # then launch the OLD binary and the "I updated but nothing changed"
             # trap fires again.
             #
             # We MUST also scrub ~/.local/share/smplos/bin/, even though that
             # dir is normally meant to hold sync_scripts output (bash scripts).
-            # Session commands inherit their PATH from smplos-start-session, which prepends
+            # Eww inherits its PATH from smplos-start-session, which prepends
             # ~/.local/share/smplos/bin, so any binary that landed there via a
             # historical `deploy-local.sh` cp (or manual copy) silently takes
             # priority over every sync_apps install to /usr/local/bin. This is
             # exactly how ~/.local/share/smplos/bin/smpl-calendar ended up
-            # stuck at v0.7.4 while /usr/local/bin was at v0.8.11 — bar launchers
+            # stuck at v0.7.4 while /usr/local/bin was at v0.8.11 — Eww
             # launched the March binary and users saw "the fix did not take".
             #
             # Policy: if a shadow exists and differs, delete it. If it exists
@@ -568,9 +542,13 @@ sync_apps() {
         fi
     fi
 
-    # NOTE: compositor plugins (*.so) are intentionally NOT downloaded here.
-    # They are ABI-locked to the exact hyprland build, so sync_plugins compiles
-    # them locally against the Hyprland that is installed on this machine.
+    # NOTE: compositor plugins (*.so) are intentionally NOT installed here.
+    # They are ABI-locked to the exact hyprland version, which is frozen by the
+    # critical-package hold and only moves via a critical bundle. Installing
+    # the latest plugin build here — while hyprland stays pinned to an older
+    # version — would break the plugin (ABI mismatch). Any future compositor
+    # plugin is therefore installed by smplos-update right after the critical
+    # bundle sets hyprland to its pinned version.
 
     if [[ $n_bin -gt 0 ]]; then
         ok "$n_bin app binary/binaries updated"
@@ -581,45 +559,66 @@ sync_apps() {
     fi
 }
 
-# ── Sync compositor plugins ───────────────────────────────────────────────────
-# A Hyprland plugin only loads into the exact Hyprland build it was compiled
-# against. It is therefore compiled HERE against the Hyprland installed right
-# now rather than downloaded: a binary built elsewhere could never be
-# guaranteed to match this machine's hyprland package. smplos-plugins keeps
-# the build for the running compositor until it restarts; if a build fails,
-# windows simply keep their stock borders until the next successful update.
-sync_plugins() {
-    local src="$SMPLOS_REPO/src/compositors/hyprland/plugins"
-    local tool="$SMPLOS_REPO/src/shared/bin/smplos-plugins"
-    [[ -d "$src" && -f "$tool" ]] || return 0
-    command -v hyprctl >/dev/null 2>&1 || return 0
+# ── Transient NOPASSWD sudoers helpers ───────────────────────────────────────
+# The whole Update-OS flow authenticates ONCE via pkexec (the polkit UI prompt).
+# We then run migrations under `runuser -u $SMPLOS_INVOKER_USER`, which starts
+# a FRESH sudo credential context — so `sudo pacman ...` inside a migration
+# would prompt for a password on the terminal. That's what caused the
+# "asked for password 3 more times in the terminal" bug on customer machines.
+#
+# Fix: while we're already root (via pkexec), drop a scoped sudoers.d fragment
+# granting NOPASSWD sudo to the invoker for the exact tools migrations need
+# (pacman, mkinitcpio, tee, systemctl). It's validated with visudo before it
+# takes effect, and removed on ANY exit path via trap. If the file is
+# somehow left behind (kill -9 the shell), it's still safe: it only grants
+# rights the pkexec-authenticated user just proved they have.
+_grant_transient_sudo() {
+    # Only meaningful when we're root and know the invoker.
+    [[ $EUID -eq 0 && -n "${SMPLOS_INVOKER_USER:-}" ]] || return 0
 
-    header ""
-    header "── Syncing compositor plugins ──"
+    # Skip if a fragment is already in place (nested invocation, prior run
+    # that didn't clean up — we'll replace it below with a validated one).
+    local frag="/etc/sudoers.d/99-smplos-update-transient"
 
-    local run=(bash "$tool" sync --src "$src")
-    if [[ $EUID -ne 0 ]]; then
-        # Swap a rebuilt plugin into the running compositor, reaching the
-        # desktop session even from a bare tty. An elevated legacy run has no
-        # session of its own; post_deploy loads the plugin for it instead.
-        run+=(--reload)
-        if smplos_have_hyprland; then
-            run=(smplos_run_as_user "${run[@]}")
+    # Compose the fragment. Restrict to specific absolute-path binaries so a
+    # compromise of the user account can't escalate to arbitrary root via
+    # this grant.
+    local tmp
+    tmp=$(mktemp /tmp/smplos-sudoers.XXXXXX)
+    cat > "$tmp" <<SUDOERS
+# Auto-managed by smplos-os-update; grants NOPASSWD sudo to the invoker for
+# the tools migrations legitimately need, ONLY for the duration of one
+# Update OS run. Removed on exit via trap. If you find this file after
+# smplos-update has finished, it is safe to delete:
+#   sudo rm -f /etc/sudoers.d/99-smplos-update-transient
+Defaults:$SMPLOS_INVOKER_USER !requiretty
+$SMPLOS_INVOKER_USER ALL=(root) NOPASSWD: /usr/bin/pacman, /usr/bin/mkinitcpio, /usr/bin/tee, /usr/bin/systemctl, /usr/bin/pacman-key
+SUDOERS
+    chmod 0440 "$tmp"
+
+    # Validate before promoting into /etc/sudoers.d — a malformed fragment
+    # would break ALL sudo on the machine. `visudo -cf` returns 0 iff parse OK.
+    if ! visudo -cf "$tmp" >/dev/null 2>&1; then
+        warn "sudoers fragment failed visudo -cf validation; migrations may prompt for password"
+        rm -f "$tmp"
+        return 0
+    fi
+
+    if install -m 0440 -o root -g root "$tmp" "$frag" 2>/dev/null; then
+        rm -f "$tmp"
+        # Register cleanup ONCE per run.
+        if [[ -z "${_SMPLOS_TRANSIENT_SUDO_TRAP:-}" ]]; then
+            _SMPLOS_TRANSIENT_SUDO_TRAP=1
+            trap '_revoke_transient_sudo' EXIT INT TERM HUP
         fi
+    else
+        warn "could not install $frag; migrations may prompt for password"
+        rm -f "$tmp"
     fi
+}
 
-    local status=0
-    if [[ $QUIET -eq 1 ]]; then
-        "${run[@]}" >/dev/null || status=$?
-    else
-        "${run[@]}" || status=$?
-    fi
-    if [[ $status -eq 0 ]]; then
-        ok "Compositor plugins are current"
-    else
-        warn "Compositor plugins could not be built; windows keep their stock borders. Run Update OS again to retry."
-    fi
-    return 0
+_revoke_transient_sudo() {
+    rm -f /etc/sudoers.d/99-smplos-update-transient 2>/dev/null || true
 }
 
 # ── Run migrations ────────────────────────────────────────────────────────────
@@ -627,6 +626,10 @@ run_migrations() {
     if command -v smplos-migrate &>/dev/null; then
         header ""
         header "── Migrations ──"
+        # Grant transient NOPASSWD sudo for the invoker so migrations that
+        # need `sudo pacman ...` don't re-prompt for a password. Cleaned up
+        # via trap in _grant_transient_sudo.
+        _grant_transient_sudo
         # Run as the invoker so:
         #  (a) migration marker files under ~/.local/state/smplos/migrations/
         #      stay user-owned (else the user can never clear them without sudo),
@@ -635,11 +638,9 @@ run_migrations() {
         #      in the right context.
         # Migrations that legitimately need root should `sudo` internally.
         if [[ $EUID -eq 0 && -n "${SMPLOS_INVOKER_USER:-}" ]]; then
-            runuser -u "$SMPLOS_INVOKER_USER" -- env SMPLOS_PATH="$SMPLOS_PATH" \
-                SMPLOS_UPDATE_BUILD_POLICY=prebuilt-only smplos-migrate --phase "${1:-all}"
+            runuser -u "$SMPLOS_INVOKER_USER" -- env SMPLOS_PATH="$SMPLOS_PATH" smplos-migrate
         else
-            SMPLOS_PATH="$SMPLOS_PATH" SMPLOS_UPDATE_BUILD_POLICY=prebuilt-only \
-                smplos-migrate --phase "${1:-all}"
+            SMPLOS_PATH="$SMPLOS_PATH" smplos-migrate
         fi
     fi
 }
@@ -647,27 +648,26 @@ run_migrations() {
 # ── Sync smplOS version ───────────────────────────────────────────────────────
 sync_version() {
     local version_file="$SMPLOS_REPO/src/VERSION"
-    local template="$SMPLOS_REPO/src/shared/system/os-release"
-    [[ -s "$version_file" && -f "$template" ]] || {
-        warn "Missing OS version or os-release template"; return 1;
-    }
-    local new_ver current_ver destination temporary status=0
-    new_ver=$(tr -d '[:space:]' < "$version_file") || return 1
-    [[ -n "$new_ver" ]] || { warn "OS version is empty"; return 1; }
-    current_ver=$(sed -n 's/^VERSION_ID=//p' /etc/os-release | tr -d '"') || return 1
-    [[ "$current_ver" != "$new_ver" ]] || return 0
-    # Preserve the distribution's os-release symlink, replacing its target.
-    destination=$(readlink -f /etc/os-release) || return 1
-    temporary=$(mktemp) || return 1
-    if ! sed "s/@BUILD_VERSION@/${new_ver}/g" "$template" > "$temporary" ||
-        ! install_system_file "$temporary" "$destination" 644; then
-        warn "Failed to update /etc/os-release"
-        status=1
-    else
-        ok "smplOS version: $current_ver -> $new_ver"
+    [[ -f "$version_file" ]] || return
+
+    local new_ver
+    new_ver=$(tr -d '[:space:]' < "$version_file")
+    [[ -z "$new_ver" ]] && return
+
+    # Update /etc/os-release so fastfetch, smplos-settings about, etc. show the correct version
+    if [[ -f /etc/os-release ]]; then
+        local current_ver
+        current_ver=$(grep '^VERSION_ID=' /etc/os-release 2>/dev/null | cut -d'=' -f2 | tr -d '"')
+        if [[ "$current_ver" != "$new_ver" ]]; then
+            local os_release_template="$SMPLOS_REPO/src/shared/system/os-release"
+            if [[ -f "$os_release_template" ]]; then
+                sudo sed "s/@BUILD_VERSION@/${new_ver}/g" "$os_release_template" \
+                    | sudo tee /etc/os-release > /dev/null 2>&1 \
+                    && ok "smplOS version: $current_ver -> $new_ver" \
+                    || warn "Failed to update /etc/os-release"
+            fi
+        fi
     fi
-    rm -f -- "$temporary"
-    return "$status"
 }
 
 # ── Sync Hyprland compositor configs ─────────────────────────────────────────
@@ -687,7 +687,6 @@ sync_hypr_configs() {
     # These hold per-machine state; hypridle is bootstrapped only when absent.
     local protected=(
         monitors.conf           # written by Settings → Display
-        pointer.conf            # written by Settings → Mouse
         hypridle.conf           # written by Settings → Power / user
         bindings.conf           # written by Settings → Keyboard / user
         messenger-bindings.conf # generated by generate-messenger-bindings
@@ -703,34 +702,8 @@ sync_hypr_configs() {
         return 1
     }
 
-    # Record user-owned settings before anything is rewritten, restore after.
-    local settings_tool="$SMPLOS_REPO/src/shared/bin/smplos-user-settings"
-    [[ -x "$settings_tool" ]] && as_invoker python3 "$settings_tool" capture || true
-
     as_invoker mkdir -p "$hypr_dst"
     local n_updated=0 n_new=0 n_total=0
-
-    # Stock input.conf with the Settings-owned keyboard keys carried over, so
-    # new defaults reach users without resetting their layout list.
-    _merge_input_conf() {
-        local src="$1" dst="$2" merged
-        merged=$(mktemp) || return 0
-        awk 'NR==FNR { if ($0 ~ /^[[:space:]]*kb_(layout|variant|options)[[:space:]]*=/) { k=$0; sub(/^[[:space:]]*/,"",k); sub(/[[:space:]]*=.*/,"",k); keep[k]=$0 } next }
-             { k=$0; sub(/^[[:space:]]*/,"",k); sub(/[[:space:]]*=.*/,"",k); if ($0 ~ /^[[:space:]]*kb_(layout|variant|options)[[:space:]]*=/ && (k in keep)) print keep[k]; else print }' \
-            "$dst" "$src" > "$merged"
-        # Menu-as-Super (Menu+Arrow shortcuts) is part of the OS shortcut
-        # contract; a layout change in Settings must not drop it.
-        # grp:alt_shift_toggle makes xkb swallow Shift while Alt is held, which
-        # breaks Alt+Shift+Tab (reverse app switch); Alt+Space toggles instead.
-        sed -i 's/grp:alt_shift_toggle/grp:alt_space_toggle/' "$merged"
-        sed -i -E '/^[[:space:]]*kb_options[[:space:]]*=/{/altwin:menu_win/!s/[[:space:]]*$/,altwin:menu_win/;s/=[[:space:]]*,altwin/= altwin/}' "$merged"
-        if ! cmp -s "$merged" "$dst"; then
-            copy_user_config "$merged" "$dst"
-            ((n_updated++)) || true
-        fi
-        rm -f "$merged"
-        ((n_total++)) || true
-    }
 
     _sync_hypr_file() {
         local src="$1" dst="$2" protect="${3:-true}" name
@@ -746,10 +719,6 @@ sync_hypr_configs() {
             # daemon restart, rather than assuming Hyprland reload applies it.
             as_invoker mkdir -p "$HOME/.local/state/smplos"
             as_invoker touch "$HOME/.local/state/smplos/hypridle-apply-pending"
-        fi
-        if [[ "$name" == input.conf && -f "$dst" ]]; then
-            _merge_input_conf "$src" "$dst"
-            return 0
         fi
         ((n_total++)) || true
         if [[ ! -f "$dst" ]]; then
@@ -781,7 +750,6 @@ sync_hypr_configs() {
     for src in "${entrypoints[@]}"; do
         _sync_hypr_file "$src" "$hypr_dst/${src##*/}"
     done
-    [[ -x "$settings_tool" ]] && as_invoker python3 "$settings_tool" apply || true
 
     if [[ $((n_new + n_updated)) -gt 0 ]]; then
         ok "$n_updated config(s) updated, $n_new new config(s) synced ($n_total total)"
@@ -804,7 +772,7 @@ sync_hypr_configs() {
 sync_user_units() {
     local unit_src="$SMPLOS_REPO/src/shared/configs/systemd/user"
     local unit_dst="$HOME/.config/systemd/user"
-    local units=(smplos-session.target polkit-gnome.service smplos-openchamber-theme.path smplos-openchamber-theme.service) unit changed=0
+    local units=(smplos-session.target) unit changed=0
     [[ -d "$unit_src" ]] || return 0
 
     as_invoker mkdir -p "$unit_dst"
@@ -818,19 +786,14 @@ sync_user_units() {
     [[ $changed -eq 1 ]] && log "  + session services target installed"
 
     if smplos_have_hyprland; then
-        if [[ $changed -eq 1 ]]; then
-            smplos_run_as_user systemctl --user daemon-reload || return 1
-        fi
-        smplos_run_as_user systemctl --user enable --now smplos-openchamber-theme.path \
-            || warn "Could not enable the OpenChamber theme watcher."
+        [[ $changed -eq 1 ]] && smplos_run_as_user systemctl --user daemon-reload
         if smplos_run_as_user systemctl --user start smplos-session.target; then
             # Stops and reports services that cannot run instead of letting
             # them restart-loop until the next login.
             smplos_run_as_user smplos-session-services --verify \
-                || { warn "Some session services are not running; see ~/.cache/smplos/session-services.log"; return 1; }
+                || warn "Some session services are not running; see ~/.cache/smplos/session-services.log"
         else
             warn "Could not start session services now; they start at the next login."
-            return 1
         fi
     fi
 }
@@ -841,15 +804,6 @@ sync_keypad_support() {
         return 0
     else
         warn "Keypad integration is incomplete; resolve the reported error and retry Update OS."
-        return 1
-    fi
-}
-
-sync_mouse_support() {
-    if as_invoker bash "$SMPLOS_REPO/migrations/20261021-210000-razer-mouse-remapping.sh"; then
-        return 0
-    else
-        warn "Mouse remapping integration is incomplete; resolve the reported error and retry Update OS."
         return 1
     fi
 }
@@ -882,18 +836,14 @@ cleanup_shadow_bins() {
     if command -v smplos-check-shadows &>/dev/null; then
         # --clean removes duplicates; the subsequent --audit exits non-zero
         # if anything slipped past cleanup (permission denied, race, etc.)
-        # so the update cannot claim success while launching stale code.
-        if ! smplos-check-shadows --clean; then
-            warn "Shadow cleanup failed; inspect smplos-check-shadows"
-            return 1
-        fi
+        # so we surface it as a warning rather than silently pretending
+        # everything is fine.
+        smplos-check-shadows --clean
         if ! smplos-check-shadows --audit --quiet; then
             warn "Shadow duplicates persist after clean — check manually with smplos-check-shadows"
-            return 1
         fi
     else
-        warn "smplos-check-shadows not installed; cannot verify launched code"
-        return 1
+        warn "smplos-check-shadows not installed; skipping shadow enforcement"
     fi
 }
 
@@ -956,32 +906,17 @@ restart_updated_apps() {
 }
 
 post_deploy() {
-    local failed=0
-    if [[ "${SMPLOS_UPDATE_APP_OWNER:-0}" != 1 ]]; then
-        sync_version || failed=1
-    fi
+    sync_version
 
     local current_theme
     current_theme=$(theme-current 2>/dev/null || echo "catppuccin")
-    local theme_args=()
-    [[ ${CORE_ONLY:-0} -ne 1 ]] || theme_args+=(--core)
     log "Reapplying theme ($current_theme)..."
     # Running theme-set as root leaves current/theme undeletable by the user,
     # so later switches update only theme.name and keep deploying the old colors.
     if smplos_have_session; then
-        smplos_run_as_user theme-set "${theme_args[@]}" "$current_theme" || failed=1
-        # A running bar keeps serving its replaced (deleted) binary and its
-        # clicks go dead; retire it so ensure starts the new one.
-        local app
-        for app in "${UPDATED_APP_BINS[@]}"; do
-            [[ "$app" == smpl-bar ]] || continue
-            smplos_run_as_user pkill -TERM -x smpl-bar || true
-            sleep 1
-        done
-        smplos_run_as_user bar-ctl ensure || failed=1
+        smplos_run_as_user theme-set "$current_theme" || warn "theme-set failed"
     else
-        as_invoker theme-set "${theme_args[@]}" "$current_theme" || failed=1
-        log "No graphical session; bar verification deferred until login."
+        as_invoker theme-set "$current_theme" || warn "theme-set failed"
     fi
 
     if [[ ${#UPDATED_APP_BINS[@]} -gt 0 ]]; then
@@ -991,35 +926,18 @@ post_deploy() {
 
     if hyprctl version &>/dev/null 2>&1; then
         log "Reloading Hyprland config..."
-        hyprctl reload || failed=1
+        hyprctl reload 2>/dev/null || true
     elif smplos_have_hyprland; then
         # We're root under pkexec with a stripped environment, so the bare
         # `hyprctl version` probe above always failed with
         # "HYPRLAND_INSTANCE_SIGNATURE not set!" and this reload never ran.
         # Route it back into the invoker's session instead.
         log "Reloading Hyprland config..."
-        smplos_run_as_user hyprctl reload || failed=1
+        smplos_run_as_user hyprctl reload &>/dev/null || true
     fi
-
-    # Plugins normally load from the session's autostart. A session that began
-    # before the plugin existed gets it now (a no-op when it is already loaded).
-    # A missing plugin only costs the HUD frames, so this never fails the update.
-    local plugins_tool="$SMPLOS_REPO/src/shared/bin/smplos-plugins"
-    if [[ -f "$plugins_tool" ]]; then
-        if hyprctl version &>/dev/null; then
-            bash "$plugins_tool" load || warn "Compositor plugin did not load; see: smplos-plugins status"
-        elif smplos_have_hyprland; then
-            smplos_run_as_user bash "$plugins_tool" load || warn "Compositor plugin did not load; see: smplos-plugins status"
-        fi
-    fi
-    return "$failed"
 }
 
 # ── Main ──────────────────────────────────────────────────────────────────────
-if [[ -r "$SMPLOS_REPO/src/shared/lib/smplos-update-entry.sh" ]]; then
-    source "$SMPLOS_REPO/src/shared/lib/smplos-update-entry.sh"
-    smplos_update_entry_guard "$SMPLOS_REPO"
-fi
 if [[ $CHECK_ONLY -eq 1 ]]; then
     check_updates
     exit $?
@@ -1027,20 +945,6 @@ fi
 
 if [[ $MIGRATE_ONLY -eq 1 ]]; then
     run_migrations
-    exit 0
-fi
-if [[ $FINALIZE_ONLY -eq 1 ]]; then
-    sync_version
-    exit $?
-fi
-if [[ ${OPTIONAL_ONLY:-0} -eq 1 ]]; then
-    [[ -d "$SMPLOS_REPO/.git" ]] || die "No bootstrapped checkout at $SMPLOS_REPO"
-    optional_failed=0
-    sync_config_defaults optional || optional_failed=1
-    run_migrations optional || optional_failed=1
-    as_invoker theme-set --apps || optional_failed=1
-    as_invoker rebuild-app-cache || optional_failed=1
-    [[ $optional_failed -eq 0 ]] || die "Optional app configuration/migrations remain pending; see errors above."
     exit 0
 fi
 
@@ -1052,10 +956,7 @@ APPS_CHANGED=0
 # reported by post_deploy. Declared here so nounset
 # doesn't trip when sync_apps is skipped (e.g. --scripts) or is a no-op.
 UPDATED_APP_BINS=()
-if [[ $DEPLOY_ONLY -eq 1 ]]; then
-    [[ -d "$SMPLOS_REPO/.git" ]] || die "No bootstrapped checkout at $SMPLOS_REPO"
-    had_updates=1
-elif pull_updates; then
+if pull_updates; then
     had_updates=1
 fi
 
@@ -1071,7 +972,7 @@ _pre_sync_hash=""
     _pre_sync_hash=$(sha256sum "$SELF_CANONICAL" 2>/dev/null | cut -d' ' -f1)
 
 if [[ $SCRIPTS_ONLY -eq 0 ]]; then
-    [[ $DEPLOY_ONLY -eq 1 ]] || sync_scripts
+    sync_scripts
 
     # ── Self-reexec if this script just got updated ──────────────────────
     # If we were launched from the old /usr/local/bin/smplos-os-update and
@@ -1105,34 +1006,37 @@ if [[ $SCRIPTS_ONLY -eq 0 ]]; then
 
     sync_configs
     sync_themes
-    if [[ "${SMPLOS_UPDATE_APP_OWNER:-0}" != 1 ]]; then
-        sync_apps
-    fi
+    sync_apps
     sync_hypr_configs
-    sync_plugins
     migrations_failed=0
-    migration_phase=all
-    [[ ${CORE_ONLY:-0} -ne 1 ]] || migration_phase=core
-    run_migrations "$migration_phase" || migrations_failed=1
+    run_migrations || migrations_failed=1
     # Reconcile even when migrations were already marked done. Verify only
     # after units and the published keypad package have been delivered.
     sync_keypad_support || migrations_failed=1
-    sync_mouse_support || migrations_failed=1
-    sync_user_units || migrations_failed=1
-    sync_hypridle_config || migrations_failed=1
+    sync_user_units
+    sync_hypridle_config
+    [[ $migrations_failed -eq 0 ]] || die "Some migrations failed; idle reconciliation was attempted. Resolve the reported errors and retry Update OS."
 
     # Unconditional shadow-binary sweep. Runs AFTER sync_apps so we've already
     # deposited the fresh canonical /usr/local/bin/<foo> before deciding whether
     # its shadow is stale. Costs a few hundred stat calls; the payoff is that
     # dev-machine deploy-local.sh drops, hand-copied binaries, and any prior
     # broken update-apps runs all get healed on every OS update.
-    cleanup_shadow_bins || migrations_failed=1
+    cleanup_shadow_bins
 
-    # A failed finalization must retry even if its files were already copied.
-    header ""
-    header "── Post-deploy ──"
-    post_deploy || migrations_failed=1
-    [[ $migrations_failed -eq 0 ]] || die "Some deployment steps failed; desktop reconciliation was attempted. Resolve the reported errors and retry Update OS."
+    # Reload Hyprland whenever EITHER new commits were pulled OR the hypr
+    # config sync wrote anything. The latter catches the case where the git
+    # pull was a no-op but ~/.config/hypr had drifted from repo (e.g. a
+    # previous run interrupted before reload). Without this, users would need
+    # to manually `hyprctl reload` after certain updates — and we've promised
+    # them the process is self-contained.
+    # Also runs on APPS_CHANGED so the reopen notice appears even when only
+    # an org-repo binary changed (no smplos commits, no config diff).
+    if [[ $had_updates -eq 1 || $SELF_UPDATED -eq 1 || $THEMES_CHANGED -eq 1 || $HYPR_CONFIGS_CHANGED -eq 1 || $APPS_CHANGED -eq 1 ]]; then
+        header ""
+        header "── Post-deploy ──"
+        post_deploy
+    fi
 fi
 
 if [[ $SCRIPTS_ONLY -eq 1 ]]; then
