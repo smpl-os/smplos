@@ -1,7 +1,7 @@
 #!/bin/bash
 # smplos-os-update — Update smplOS system files via git
 #
-# Pulls the latest smplOS repo, syncs scripts to /tmp/tmpvbf5dc5c/system/usr/local/bin/,
+# Pulls the latest smplOS repo, syncs scripts to /tmp/tmpxnss61eu/system/usr/local/bin/,
 # and runs pending migrations.
 #
 # The smplOS repo is cloned to ~/.local/share/smplos/ during installation.
@@ -48,7 +48,7 @@ SMPLOS_REPO_URL="https://github.com/smpl-os/smplos.git"
 # session (hyprctl, eww, systemctl --user) must be routed back into it.
 # Prefer the repo copy — it is always at least as new as the installed one.
 for _cand in "$SMPLOS_REPO/src/shared/lib/smplos-session-env.sh" \
-             "/tmp/tmpvbf5dc5c/system/usr/local/lib/smplos/smplos-session-env.sh"; do
+             "/tmp/tmpxnss61eu/system/usr/local/lib/smplos/smplos-session-env.sh"; do
     if [[ -r "$_cand" ]]; then
         # shellcheck source=../lib/smplos-session-env.sh
         source "$_cand"
@@ -81,13 +81,13 @@ as_invoker() {
 
 # Resolve our own path so we can re-exec into the freshly-installed copy after
 # sync_scripts, breaking the bootstrap chicken-and-egg where a run started
-# from the OLD /tmp/tmpvbf5dc5c/system/usr/local/bin/smplos-os-update would keep executing the old
+# from the OLD /tmp/tmpxnss61eu/system/usr/local/bin/smplos-os-update would keep executing the old
 # in-memory code even after installing its own replacement. Without this,
 # users always needed to run smplos-os-update TWICE to actually benefit from
 # any fix to smplos-os-update itself — a chronic source of "the fix does not
 # take" reports.
 SELF_PATH="$(readlink -f "$0" 2>/dev/null || echo "$0")"
-SELF_CANONICAL="/tmp/tmpvbf5dc5c/system/usr/local/bin/smplos-os-update"
+SELF_CANONICAL="/tmp/tmpxnss61eu/system/usr/local/bin/smplos-os-update"
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 CHECK_ONLY=0; QUIET=0; SCRIPTS_ONLY=0; MIGRATE_ONLY=0
@@ -254,7 +254,7 @@ check_updates() {
     fi
 }
 
-# ── Sync scripts to /tmp/tmpvbf5dc5c/system/usr/local/bin/ ───────────────────────────────────────────
+# ── Sync scripts to /tmp/tmpxnss61eu/system/usr/local/bin/ ───────────────────────────────────────────
 sync_scripts() {
     local bin_dir="$SMPLOS_REPO/src/shared/bin"
     [[ -d "$bin_dir" ]] || { warn "No scripts directory found at $bin_dir"; return; }
@@ -270,7 +270,7 @@ sync_scripts() {
         [[ -f "$script" ]] || continue
         local name dest
         name=$(basename "$script")
-        dest="/tmp/tmpvbf5dc5c/system/usr/local/bin/$name"
+        dest="/tmp/tmpxnss61eu/system/usr/local/bin/$name"
 
         ((n_total++)) || true
 
@@ -300,14 +300,14 @@ sync_scripts() {
     sync_libs
 }
 
-# ── Sync sourceable shell libraries to /tmp/tmpvbf5dc5c/system/usr/local/lib/smplos/ ─────────────────
-# These are libraries, not commands: they must NOT land in /tmp/tmpvbf5dc5c/system/usr/local/bin (they
+# ── Sync sourceable shell libraries to /tmp/tmpxnss61eu/system/usr/local/lib/smplos/ ─────────────────
+# These are libraries, not commands: they must NOT land in /tmp/tmpxnss61eu/system/usr/local/bin (they
 # are not executable and cleanup_shadow_bins reasons about bin/ entries).
 sync_libs() {
     local lib_dir="$SMPLOS_REPO/src/shared/lib"
     [[ -d "$lib_dir" ]] || return 0
 
-    local dest_dir="/tmp/tmpvbf5dc5c/system/usr/local/lib/smplos"
+    local dest_dir="/tmp/tmpxnss61eu/system/usr/local/lib/smplos"
     sudo mkdir -p "$dest_dir" 2>/dev/null || { warn "Could not create $dest_dir"; return 0; }
 
     local lib name n_updated=0
@@ -474,14 +474,14 @@ sync_apps() {
     # Report which applications need reopening without closing user work.
     UPDATED_APP_BINS=()
 
-    # Executables → /tmp/tmpvbf5dc5c/system/usr/local/bin/
+    # Executables → /tmp/tmpxnss61eu/system/usr/local/bin/
     if [[ -d "$stage/bin" ]]; then
         local src dest name
         for src in "$stage"/bin/*; do
             [[ -f "$src" ]] || continue
             name="$(basename "$src")"
             [[ "$name" != smpl-calendar-alertd.service ]] || continue
-            dest="/tmp/tmpvbf5dc5c/system/usr/local/bin/$name"
+            dest="/tmp/tmpxnss61eu/system/usr/local/bin/$name"
             if [[ ! -f "$dest" ]] || ! cmp -s "$src" "$dest"; then
                 if smplos_install_app_binary "$src" "$dest"; then
                     ((n_bin++)) || true
@@ -492,8 +492,8 @@ sync_apps() {
             fi
 
             # ── Single-copy invariant ────────────────────────────────────
-            # Guarantee ONE canonical binary on the system: /tmp/tmpvbf5dc5c/system/usr/local/bin/$name.
-            # Any file at a PATH location that comes BEFORE /tmp/tmpvbf5dc5c/system/usr/local/bin on
+            # Guarantee ONE canonical binary on the system: /tmp/tmpxnss61eu/system/usr/local/bin/$name.
+            # Any file at a PATH location that comes BEFORE /tmp/tmpxnss61eu/system/usr/local/bin on
             # the effective shell PATH will silently override it — Eww, tray
             # buttons, keybindings, and toggle-scripts using bare `$name` all
             # then launch the OLD binary and the "I updated but nothing changed"
@@ -504,14 +504,14 @@ sync_apps() {
             # Eww inherits its PATH from smplos-start-session, which prepends
             # ~/.local/share/smplos/bin, so any binary that landed there via a
             # historical `deploy-local.sh` cp (or manual copy) silently takes
-            # priority over every sync_apps install to /tmp/tmpvbf5dc5c/system/usr/local/bin. This is
+            # priority over every sync_apps install to /tmp/tmpxnss61eu/system/usr/local/bin. This is
             # exactly how ~/.local/share/smplos/bin/smpl-calendar ended up
-            # stuck at v0.7.4 while /tmp/tmpvbf5dc5c/system/usr/local/bin was at v0.8.11 — Eww
+            # stuck at v0.7.4 while /tmp/tmpxnss61eu/system/usr/local/bin was at v0.8.11 — Eww
             # launched the March binary and users saw "the fix did not take".
             #
             # Policy: if a shadow exists and differs, delete it. If it exists
             # and is identical, leave it alone. Non-destructive for devs:
-            # deploy-local.sh should install to /tmp/tmpvbf5dc5c/system/usr/local/bin (via sudo)
+            # deploy-local.sh should install to /tmp/tmpxnss61eu/system/usr/local/bin (via sudo)
             # rather than dropping into user-writable PATH dirs.
             local shadow
             for shadow in \
@@ -864,7 +864,7 @@ restart_updated_apps() {
     local killed=0 shadowed=()
 
     for name in "${UPDATED_APP_BINS[@]}"; do
-        canonical="/tmp/tmpvbf5dc5c/system/usr/local/bin/$name"
+        canonical="/tmp/tmpxnss61eu/system/usr/local/bin/$name"
 
         # Warn about shadow copies BEFORE killing — restarting a shadowed app
         # would just relaunch the stale binary and the user would still not
@@ -879,11 +879,11 @@ restart_updated_apps() {
 
         # Match the exact resolved binary path, not just process name — a
         # random script called "smpl-calendar" shouldn't get killed. -f/-a
-        # matches the full command line; we scope it to /tmp/tmpvbf5dc5c/system/usr/local/bin/NAME
+        # matches the full command line; we scope it to /tmp/tmpxnss61eu/system/usr/local/bin/NAME
         # and any known shadow paths so we catch every instance of the app
         # that we actually shipped.
         local pids
-        pids=$(pgrep -f "(/tmp/tmpvbf5dc5c/system/usr/local/bin/${name}|/\.local/bin/${name}|/home/[^ /]+/bin/${name})( |$)" 2>/dev/null || true)
+        pids=$(pgrep -f "(/tmp/tmpxnss61eu/system/usr/local/bin/${name}|/\.local/bin/${name}|/home/[^ /]+/bin/${name})( |$)" 2>/dev/null || true)
         if [[ -n "$pids" ]]; then
             # shellcheck disable=SC2086
             kill -TERM $pids 2>/dev/null || true
@@ -897,7 +897,7 @@ restart_updated_apps() {
     fi
 
     if [[ ${#shadowed[@]} -gt 0 ]]; then
-        warn "Shadow binaries detected (these override /tmp/tmpvbf5dc5c/system/usr/local/bin on \$PATH):"
+        warn "Shadow binaries detected (these override /tmp/tmpxnss61eu/system/usr/local/bin on \$PATH):"
         for shadow in "${shadowed[@]}"; do
             warn "  $shadow  <- will keep serving OLD code until you delete or refresh it"
         done
@@ -964,7 +964,7 @@ fi
 # We compare hashes after the sync to decide whether to re-exec into the
 # fresh copy. The previous cmp-based check compared SELF_PATH to
 # SELF_CANONICAL directly, which is broken when the script is invoked as
-# /tmp/tmpvbf5dc5c/system/usr/local/bin/smplos-os-update — both paths point at the same file, so
+# /tmp/tmpxnss61eu/system/usr/local/bin/smplos-os-update — both paths point at the same file, so
 # `cmp` always returned equal and the re-exec NEVER fired for the common
 # case. Hash-before-vs-after is the only way to detect an in-place replace.
 _pre_sync_hash=""
@@ -975,7 +975,7 @@ if [[ $SCRIPTS_ONLY -eq 0 ]]; then
     sync_scripts
 
     # ── Self-reexec if this script just got updated ──────────────────────
-    # If we were launched from the old /tmp/tmpvbf5dc5c/system/usr/local/bin/smplos-os-update and
+    # If we were launched from the old /tmp/tmpxnss61eu/system/usr/local/bin/smplos-os-update and
     # sync_scripts just installed a newer copy on top, keep running the OLD
     # in-memory logic would defeat the point — every subsequent sync_apps,
     # sync_hypr_configs, cleanup_shadow_bins improvement would only take
@@ -1018,7 +1018,7 @@ if [[ $SCRIPTS_ONLY -eq 0 ]]; then
     [[ $migrations_failed -eq 0 ]] || die "Some migrations failed; idle reconciliation was attempted. Resolve the reported errors and retry Update OS."
 
     # Unconditional shadow-binary sweep. Runs AFTER sync_apps so we've already
-    # deposited the fresh canonical /tmp/tmpvbf5dc5c/system/usr/local/bin/<foo> before deciding whether
+    # deposited the fresh canonical /tmp/tmpxnss61eu/system/usr/local/bin/<foo> before deciding whether
     # its shadow is stale. Costs a few hundred stat calls; the payoff is that
     # dev-machine deploy-local.sh drops, hand-copied binaries, and any prior
     # broken update-apps runs all get healed on every OS update.
